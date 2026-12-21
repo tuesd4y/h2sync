@@ -1,36 +1,42 @@
 from __future__ import annotations
 
-import json
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
+from collections.abc import Iterator
+from types import TracebackType
+from typing import Any
 
-from h2sync.services.common import API_VERSION, CLIENT_NAME, LIBRARY_PAGE, SyncError
+import httpx
+
+from h2sync.services.common import API_VERSION, CHUNK_SIZE, CLIENT_NAME, LIBRARY_PAGE, SyncError
+
+CALL_TIMEOUT = httpx.Timeout(60.0)
+STREAM_TIMEOUT = httpx.Timeout(120.0, connect=30.0)
 
 
 class Subsonic:
-    def __init__(self, server: dict):
+    def __init__(self, server: dict, transport: httpx.BaseTransport | None = None):
         self.server = server["url"]
         self.user = server["user"]
         self.salt = server["salt"]
         self.token = server["token"]
         self.host = urllib.parse.urlsplit(self.server).netloc or self.server
+        self.client = httpx.Client(transport=transport, follow_redirects=True)
 
-    def _url(self, endpoint: str, params: list[tuple[str, str]]) -> str:
-        auth = [
+    def _params(self, params: list[tuple[str, str]]) -> list[tuple[str, str | int | float | bool | None]]:
+        return [
             ("u", self.user),
             ("t", self.token),
             ("s", self.salt),
             ("v", API_VERSION),
             ("c", CLIENT_NAME),
             ("f", "json"),
+            *params,
         ]
-        return f"{self.server}/rest/{endpoint}?{urllib.parse.urlencode(auth + params)}"
 
     def _unreachable(self, exc: Exception) -> SyncError:
-        reason = getattr(exc, "reason", exc)
-        msg = f"Can't reach the server at {self.host} ({reason})."
+        reason = exc.__cause__ or exc.__context__ or exc
+        msg = f"Can't reach the server at {self.host} ({exc})."
         if sys.platform == "darwin" and getattr(reason, "errno", None) == 65:
             msg += (
                 " If the server is on your network, macOS may be blocking local network access:"
@@ -39,17 +45,19 @@ class Subsonic:
         return SyncError(msg)
 
     def call(self, endpoint: str, params: list[tuple[str, str]] | None = None) -> dict:
-        url = self._url(endpoint, params or [])
         try:
-            with urllib.request.urlopen(url, timeout=60) as resp:
-                body = json.load(resp)
-        except urllib.error.HTTPError as exc:
-            raise SyncError(f"{self.host}: HTTP {exc.code} from {endpoint}") from exc
-        except (urllib.error.URLError, OSError) as exc:
+            resp = self.client.get(
+                f"{self.server}/rest/{endpoint}", params=self._params(params or []), timeout=CALL_TIMEOUT
+            )
+        except httpx.TransportError as exc:
             raise self._unreachable(exc) from exc
-        except json.JSONDecodeError as exc:
+        if resp.is_error:
+            raise SyncError(f"{self.host}: HTTP {resp.status_code} from {endpoint}")
+        try:
+            body = resp.json()
+        except ValueError as exc:
             raise SyncError(f"{self.host} did not answer like a Navidrome/Subsonic server") from exc
-        data = body.get("subsonic-response", {})
+        data = body.get("subsonic-response", {}) if isinstance(body, dict) else {}
         if data.get("status") != "ok":
             err = data.get("error", {})
             if err.get("code") in (40, 41, 44):
@@ -60,17 +68,8 @@ class Subsonic:
     def ping(self) -> None:
         self.call("ping")
 
-    def open_stream(self, endpoint: str, params: list[tuple[str, str]]):
-        try:
-            resp = urllib.request.urlopen(self._url(endpoint, params), timeout=120)
-        except urllib.error.HTTPError as exc:
-            raise SyncError(f"HTTP {exc.code}") from exc
-        except (urllib.error.URLError, OSError) as exc:
-            raise self._unreachable(exc) from exc
-        if resp.headers.get_content_type() in ("application/json", "text/xml"):
-            resp.close()
-            raise SyncError(f"{endpoint}: server returned an error instead of a file")
-        return resp
+    def open_stream(self, endpoint: str, params: list[tuple[str, str]]) -> Download:
+        return Download(self, endpoint, params)
 
     def playlists(self) -> list[dict]:
         return self.call("getPlaylists").get("playlists", {}).get("playlist", [])
@@ -120,3 +119,43 @@ class Subsonic:
         params += [("id", song_id) for song_id, _ in plays]
         params += [("time", str(ms)) for _, ms in plays]
         self.call("scrobble", params)
+
+
+class Download:
+    """A file from the server, read in chunks: `with api.open_stream(...) as f: f.read(n)`.
+    Network failures, HTTP errors and error answers in place of a file raise SyncError."""
+
+    def __init__(self, api: Subsonic, endpoint: str, params: list[tuple[str, str]]):
+        self.api = api
+        self.endpoint = endpoint
+        self._stream = api.client.stream(
+            "GET", f"{api.server}/rest/{endpoint}", params=api._params(params), timeout=STREAM_TIMEOUT
+        )
+        self._chunks: Iterator[bytes] = iter(())
+
+    def __enter__(self) -> Download:
+        try:
+            resp = self._stream.__enter__()
+        except httpx.TransportError as exc:
+            raise self.api._unreachable(exc) from exc
+        if resp.is_error:
+            self._stream.__exit__(None, None, None)
+            raise SyncError(f"HTTP {resp.status_code}")
+        if resp.headers.get("content-type", "").split(";")[0].strip() in ("application/json", "text/xml"):
+            self._stream.__exit__(None, None, None)
+            raise SyncError(f"{self.endpoint}: server returned an error instead of a file")
+        self._chunks = resp.iter_bytes(CHUNK_SIZE)
+        return self
+
+    def read(self, n: int = -1) -> bytes:
+        try:
+            if n < 0:
+                return b"".join(self._chunks)
+            return next(self._chunks, b"")
+        except httpx.HTTPError as exc:
+            raise SyncError(f"download interrupted: {exc}") from exc
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> Any:
+        return self._stream.__exit__(exc_type, exc, tb)

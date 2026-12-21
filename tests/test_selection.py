@@ -19,107 +19,7 @@ from h2sync.services.selection import (
     save_selection,
 )
 from h2sync.services.servers import server_key
-
-SERVER = {"name": "Test", "url": "http://navidrome.test", "user": "me", "salt": "s", "token": "t"}
-
-
-def song(sid, title, album_id, album, artists, genres=(), genre_field=None, year=2000, track=1):
-    """artists: [(id, name)] album artists; the first is the main one."""
-    s = {
-        "id": sid,
-        "title": title,
-        "album": album,
-        "albumId": album_id,
-        "artist": artists[0][1],
-        "albumArtists": [{"id": i, "name": n} for i, n in artists],
-        "year": year,
-        "track": track,
-        "suffix": "mp3",
-        "size": 1000 + sum(map(ord, sid)) * 7 + len(sid),
-    }
-    if genres:
-        s["genres"] = [{"name": g} for g in genres]
-    if genre_field is not None:
-        s["genre"] = genre_field
-    return s
-
-
-RH = ("ar-rh", "Radiohead")
-PH = ("ar-ph", "Portishead")
-TY = ("ar-ty", "Thom Yorke")
-
-
-def library():
-    return [
-        song("s1", "Airbag", "al-ok", "OK Computer", [RH], ["Rock"], track=1),
-        song("s2", "Paranoid Android", "al-ok", "OK Computer", [RH], ["Rock"], track=2),
-        song("s3", "Everything", "al-ka", "Kid A", [RH], ["Electronic"], track=1),
-        song("s4", "Idioteque", "al-ka", "Kid A", [RH], ["Electronic", "Rock"], track=2),
-        song("s5", "Collab", "al-co", "Together", [TY, RH], ["Electronic"], track=1),
-        song("s6", "Roads", "al-du", "Dummy", [PH], ["Trip‐Hop"], track=1),
-        song("s7", "Sour Times", "al-du", "Dummy", [PH], ["Jazz"], track=2),
-        song("s8", "Black Star", "al-tb", "The Bends", [TY], ["Rock"], track=1),
-    ]
-
-
-class FakeSubsonic:
-    host = "navidrome.test"
-
-    def __init__(self, songs, artists=None, starred=None, playlists=None):
-        self.songs = songs
-        self._artists = artists
-        self._starred = starred or {}
-        self._playlists = playlists or {}
-        self.artist_calls = 0
-
-    def all_songs(self):
-        return [dict(s) for s in self.songs]
-
-    def playlists(self):
-        return [{"id": name, "name": name, "songCount": len(ids)} for name, ids in self._playlists.items()]
-
-    def playlist_songs(self, playlist_id):
-        return [next(s for s in self.songs if s["id"] == i) for i in self._playlists[playlist_id]]
-
-    def starred(self):
-        by_id = {s["id"]: s for s in self.songs}
-        return {
-            "song": [{**by_id[i], "starred": when} for i, when in self._starred.get("song", [])],
-            "album": [{"id": a} for a in self._starred.get("album", [])],
-            "artist": [{"id": a} for a in self._starred.get("artist", [])],
-        }
-
-    def artists(self):
-        if self._artists is not None:
-            return self._artists
-        seen = {}
-        for s in self.songs:
-            for a in s.get("albumArtists", []):
-                seen.setdefault(a["id"], {"id": a["id"], "name": a["name"], "albumCount": 0})
-        return list(seen.values())
-
-    def artist_album_ids(self, artist_id):
-        self.artist_calls += 1
-        return sorted({s["albumId"] for s in self.songs if s["artist"] == self._artist_name(artist_id)})
-
-    def _artist_name(self, artist_id):
-        return next(a["name"] for a in self.artists() if a["id"] == artist_id)
-
-    def genres(self):
-        names = {}
-        for s in self.songs:
-            for g in s.get("genres", []):
-                names.setdefault(g["name"], 0)
-                names[g["name"]] += 1
-        return [{"value": n, "songCount": c} for n, c in names.items()]
-
-    def open_stream(self, endpoint, params):
-        sid = dict(params)["id"]
-        size = next(s["size"] for s in self.songs if s["id"] == sid)
-        return contextlib.closing(io.BytesIO(b"\0" * size))
-
-    def scrobble(self, plays):
-        pass
+from tests.fakes import PH, RH, SERVER, STARS, FakeSubsonic, library, song
 
 
 class DeviceTest(unittest.TestCase):
@@ -257,13 +157,6 @@ class SelectionTest(DeviceTest):
         self.choose(genres=["Trip-Hop", "trip‐hop", " Jazz ", "Jazz"])
         sel = playlist_selection(load_device_settings(self.device), SERVER)
         self.assertEqual(sel["genres"], ["Trip-Hop", "Jazz"])
-
-
-STARS = {
-    "song": [("s1", "2026-01-01T10:00:00Z"), ("s8", "2026-03-01T10:00:00Z")],
-    "album": ["al-du"],
-    "artist": ["ar-ty"],
-}
 
 
 class StarredTest(DeviceTest):

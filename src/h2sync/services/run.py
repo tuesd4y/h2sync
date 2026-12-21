@@ -7,9 +7,6 @@ import shutil
 import threading
 import time
 import unicodedata
-import urllib.error
-import urllib.parse
-import urllib.request
 from collections.abc import Container
 from datetime import datetime
 from pathlib import Path
@@ -849,7 +846,7 @@ class Run:
                 t["current"] = None
                 push(force=True)
                 raise
-            except (SyncError, OSError, urllib.error.URLError) as exc:
+            except (SyncError, OSError) as exc:
                 tmp.unlink(missing_ok=True)
                 t["bytes_done"] -= got
                 t["bytes_total"] = max(t["bytes_total"] - d["size"], t["bytes_done"], 1)
@@ -891,7 +888,7 @@ class Run:
             try:
                 with self.api.open_stream("getCoverArt", [("id", c["cover"]), ("size", "500")]) as resp:
                     data = resp.read()
-            except (SyncError, OSError, urllib.error.URLError):
+            except (SyncError, OSError):
                 continue
             if data[:3] == b"\xff\xd8\xff":  # Rockbox shows JPEG album art
                 (target_dir / "cover.jpg").write_bytes(data)
