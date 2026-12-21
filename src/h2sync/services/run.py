@@ -104,9 +104,10 @@ class Run:
         for listener in self.listeners:
             listener(entry)
 
-    def snapshot(self) -> dict:
+    def snapshot(self, include_plan: bool = True) -> dict:
         with self.lock:
-            return json.loads(json.dumps(self.state))
+            state = self.state if include_plan else {k: v for k, v in self.state.items() if k != "plan"}
+            return json.loads(json.dumps(state))
 
     def check_cancel(self) -> None:
         if self.cancel_event.is_set():
@@ -497,6 +498,8 @@ class Run:
             "kept_playlists": kept_playlists,
             "repicked": repicked,
             "pick_labels": pick_labels,
+            "pick_why": {sid: sorted(why) for sid, why in pick_why.items()},
+            "listed_tracks": listed_tracks,
         }
         synced = sum(1 for e in layout.values() if e["origin"] == "sync")
         plan = {

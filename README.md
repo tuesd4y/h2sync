@@ -43,6 +43,7 @@ too.
 Needs [uv](https://docs.astral.sh/uv/). From a checkout:
 
 ```
+uv run h2sync serve --open   # the web interface at http://localhost:8080
 uv run h2sync login          # add your Navidrome server (asks for the password)
 uv run h2sync plan           # print the plan
 uv run h2sync sync           # sync in the terminal (--yes to skip the prompt,
@@ -53,7 +54,8 @@ uv run h2sync unpick --genre Jazz                       # (--album, --playlist t
 uv run h2sync pick --starred                            # everything starred, plus a Starred playlist
 ```
 
-Options: `--home DIR`, `--device PATH`, `--server NAME`.
+Options: `--home DIR`, `--device PATH`, `--server NAME`. The API is described at
+`/api/docs` while `serve` runs.
 
 Artist, genre and starred choices need this version. An older H2Sync ignores
 them and plans to remove the tracks only they brought; it asks first when

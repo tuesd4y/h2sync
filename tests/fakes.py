@@ -128,7 +128,8 @@ class NavidromeHandler:
 
     PATH = re.compile(r"^/rest/\w+$")
 
-    def __init__(self, fake: FakeSubsonic, user="me", token="t", salt="s"):
+    def __init__(self, fake: FakeSubsonic, user="me", token: str | None = "t", salt: str | None = "s"):
+        """token None: any token for the user is accepted (a real login with a random salt)."""
         self.fake = fake
         self.login = (user, token, salt)
         self.requests: list[tuple[str, dict[str, list[str]]]] = []
@@ -148,7 +149,8 @@ class NavidromeHandler:
         args = request.args.to_dict(flat=False)
         self.requests.append((endpoint, args))
         one = {k: v[0] for k, v in args.items()}
-        if (one.get("u"), one.get("t"), one.get("s")) != self.login:
+        user, token, salt = self.login
+        if one.get("u") != user or (token is not None and (one.get("t"), one.get("s")) != (token, salt)):
             return self.error(40, "Wrong username or password")
         f = self.fake
         if endpoint == "ping":

@@ -38,6 +38,7 @@ Everything H2Sync keeps lives in two places:
 <home> is $H2SYNC_HOME, else ~/.config/h2sync (--home overrides it).
 
 Usage:
+  h2sync serve [--open] [--host H] [--port P] [--devices DIR]   the web interface (default http://localhost:8080)
   h2sync login [--server NAME] [--url URL] [--user USER]   add a server, or sign in again
   h2sync plan                     print the plan and exit
   h2sync sync [--yes] [--remove-gone]
@@ -57,6 +58,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import webbrowser
 from pathlib import Path
 
 from h2sync.services.common import SyncError
@@ -308,15 +310,42 @@ def acquire_lock():
     return fh
 
 
+def serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from h2sync.app import create_app
+    from h2sync.config import Config
+
+    overrides: dict = {
+        k: v
+        for k, v in {"home": args.home, "host": args.host, "port": args.port, "devices_dir": args.devices}.items()
+        if v is not None
+    }
+    if args.device:
+        overrides["extra_devices"] = [Path(args.device)]
+    config = Config(**overrides)
+    host = "localhost" if config.host in ("127.0.0.1", "0.0.0.0") else config.host
+    url = f"http://{host}:{config.port}"
+    if args.open:
+        threading.Timer(1.0, webbrowser.open, (url,)).start()
+    print(f"H2Sync is at {url}")
+    uvicorn.run(create_app(config), host=config.host, port=config.port, log_level=config.log_level.lower())
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=["login", "sync", "plan", "list", "pick", "unpick"])
+    parser.add_argument("command", choices=["serve", "login", "sync", "plan", "list", "pick", "unpick"])
     parser.add_argument("--home", help="folder for servers and logins (default: $H2SYNC_HOME or ~/.config/h2sync)")
     parser.add_argument("--device", help="device or folder to sync")
     parser.add_argument("--server", help="server name from settings (login: the name to save it as)")
     parser.add_argument("--url", help="login: server address")
     parser.add_argument("--user", help="login: username")
     parser.add_argument("--yes", action="store_true", help="sync: start without asking")
+    parser.add_argument("--host", help="serve: address to listen on (default 127.0.0.1)")
+    parser.add_argument("--port", type=int, help="serve: port (default 8080)")
+    parser.add_argument("--devices", help="serve: folder whose sub-folders are players (NAS)")
+    parser.add_argument("--open", action="store_true", help="serve: open the page in the browser")
     parser.add_argument(
         "--remove-gone", action="store_true", help="sync: also remove synced songs the server no longer has"
     )
@@ -333,6 +362,8 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.command == "serve":
+        return serve(args)
     settings = Settings(Path(args.home).expanduser() if args.home else default_home())
     lock = acquire_lock()
     if lock is None:
