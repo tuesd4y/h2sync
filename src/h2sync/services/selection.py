@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
 import json
 import re
 import unicodedata
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,20 @@ from h2sync.services.subsonic import Subsonic
 
 def load_device_settings(device: Path) -> dict:
     return {**json.loads(json.dumps(DEVICE_DEFAULTS)), **read_json(device / DEVICE_SETTINGS_REL, {})}
+
+
+def player_identity(device: Path, default_name: str) -> dict[str, str]:
+    """The card's stable id and name, created the first time H2Sync sees it.
+    A card that can't be written to gets an id from its path instead."""
+    ds = load_device_settings(device)
+    if not ds.get("player_id"):
+        ds["player_id"] = uuid.uuid4().hex
+        ds["player_name"] = ds.get("player_name") or default_name
+        try:
+            save_device_settings(device, ds)
+        except OSError:
+            return {"id": hashlib.sha1(str(device).encode()).hexdigest()[:32], "name": default_name}
+    return {"id": ds["player_id"], "name": ds.get("player_name") or default_name}
 
 
 def save_device_settings(device: Path, data: dict) -> None:

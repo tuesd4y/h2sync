@@ -10,6 +10,7 @@ DEVICE_SETTINGS_REL = ".h2sync/device.json"
 MANIFEST_REL = ".h2sync/manifest.json"
 LEDGER_REL = ".h2sync/scrobbled.tsv"
 ARCHIVE_REL = ".h2sync/archive"
+LAST_SYNC_REL = ".h2sync/last_sync.json"
 SPEEDTEST_REL = ".h2sync/speedtest.tmp"
 ROCKBOX_DIR = ".rockbox"
 # playback.log is written by Rockbox core; playback_NNNN.log are splits made by
@@ -49,6 +50,10 @@ DEVICE_DEFAULTS = {
     "device_clock": "local",
     "min_play_fraction": 0.5,
     "min_play_seconds": 240,
+    "scrobble": True,  # send plays from the playback log to the server
+    "remove_gone": False,  # also remove synced songs the server no longer has
+    "player_id": None,  # stable id, set the first time H2Sync sees the card
+    "player_name": None,  # shown name, default: the volume label
     # server key -> {"names": [...], "patterns": [...], "albums": [album ids], "tracks": [song ids],
     #                "artists": [artist ids], "genres": [genre names], "starred": bool,
     #                "labels": {album, song or artist id: "Artist - Album" / "Artist - Title" / "Artist"}}

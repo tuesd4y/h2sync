@@ -8,7 +8,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Container
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from h2sync.services.device import (
     prune_empty_dirs,
     read_ledger,
     safe_part,
+    save_last_sync,
     save_manifest,
     scan_device_audio,
     standard_path,
@@ -67,7 +68,7 @@ class Run:
         self.plan_data: dict | None = None
         self.manifest: dict | None = None
         self.library: list[dict] | None = None
-        self.remove_orphans = False  # also delete synced songs the server no longer has
+        self.remove_orphans = bool(cfg.get("remove_gone"))  # also delete synced songs the server no longer has
         self.state: dict[str, Any] = {
             "version": 0,
             "phase": "planning",
@@ -167,7 +168,8 @@ class Run:
         # or the same one after a rescan) is looked up again the same way, and
         # keeps being a synced file under its new id.
         rekey: dict[str, str] = {}  # old song id -> new song id
-        for rel, size in scan_device_audio(device).items():
+        on_card = scan_device_audio(device)
+        for rel, size in on_card.items():
             sid = by_manifest_path.get(fold(rel))
             if sid is None or sid not in by_id:
                 candidates = by_size.get((size, rel.rsplit(".", 1)[-1].lower()), [])
@@ -433,7 +435,7 @@ class Run:
 
         # Plays from the playback log. Paths may be from before this run's
         # moves, so every old and new path maps to its song.
-        log_files, entries = parse_playback_logs(device)
+        log_files, entries = parse_playback_logs(device) if cfg["scrobble"] else ([], [])
         path_to_id = {fold(k): rekey.get(v, v) for k, v in manifest["history"].items()}
         path_to_id.update({fold(e["path"]): rekey.get(sid, sid) for sid, e in manifest["songs"].items()})
         for sid, copies in located.items():
@@ -474,6 +476,7 @@ class Run:
         download_bytes = sum(d["size"] for d in downloads)
         freed = sum(d["size"] for d in deletions) + sum(d["size"] for d in duplicates)
         estimate = (download_bytes / write_bps + len(downloads) * PER_FILE_OVERHEAD_S) if write_bps else None
+        capacity = self._capacity(usage, layout, on_card, unmatched_files, download_bytes, deletions, duplicates)
 
         self.plan_data = {
             "wanted": wanted,
@@ -549,10 +552,12 @@ class Run:
                 "short": skipped_short,
                 "unknown": len(unknown),
                 "logging": bool(log_files),
+                "enabled": bool(cfg["scrobble"]),
                 "items": [{"when": s["when"], "label": s["label"]} for s in scrobbles[:300]],
                 "unknown_items": sorted(set(unknown))[:100],
             },
             "fits": download_bytes < usage.free + freed - 50 * 1000 * 1000,
+            "capacity": capacity,
             "nothing_to_do": not (
                 scrobbles
                 or moves
@@ -568,6 +573,32 @@ class Run:
         }
         self.update(plan=plan, phase="ready", step="Ready")
         return plan
+
+    @staticmethod
+    def _capacity(usage, layout, on_card, unmatched_files, download_bytes, deletions, duplicates) -> dict[str, Any]:
+        """The card's space: synced music, your own files (kept or not on the
+        server), everything else, and free; now and after this sync."""
+        music = sum(e["size"] for e in layout.values() if e["origin"] == "sync")
+        own = sum(e["size"] for e in layout.values() if e["origin"] != "sync")
+        own += sum(on_card.get(rel, 0) for rel in unmatched_files)
+        used = usage.total - usage.free
+        dup_music = sum(d["size"] for d in duplicates if layout.get(d["id"], {}).get("origin") == "sync")
+        dup_own = sum(d["size"] for d in duplicates) - dup_music
+        removed = sum(d["size"] for d in deletions)
+        music_after = music + download_bytes - removed - dup_music
+        own_after = own - dup_own
+        return {
+            "total": usage.total,
+            "free": usage.free,
+            "music": music,
+            "own": own,
+            "other": max(used - music - own, 0),
+            "after": {
+                "music": music_after,
+                "own": own_after,
+                "free": usage.free - download_bytes + removed + dup_music + dup_own,
+            },
+        }
 
     def _device_albums(
         self, library, by_id, wanted, layout, downloads, deletions, playlist_tracks, pick_why, unmatched_files
@@ -675,6 +706,19 @@ class Run:
             self._cleanup(p, manifest, result)
         save_manifest(self.device, manifest)
         result["elapsed_s"] = time.monotonic() - started
+        try:
+            save_last_sync(
+                self.device,
+                {
+                    "at": datetime.now(UTC).isoformat(timespec="seconds"),
+                    "server": self.cfg["server"],
+                    **{k: result[k] for k in ("scrobbled", "downloaded", "downloaded_bytes", "deleted", "failed")},
+                    "cancelled": result["cancelled"],
+                    "elapsed_s": round(result["elapsed_s"], 1),
+                },
+            )
+        except OSError as exc:
+            self.log(f"Couldn't save the sync record: {exc}", "warn")
         self.update(
             result=result,
             phase="cancelled" if result["cancelled"] else "done",

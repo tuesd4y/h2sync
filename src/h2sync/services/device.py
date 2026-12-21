@@ -14,6 +14,7 @@ from typing import Any
 from h2sync.services.common import (
     AUDIO_EXTS,
     COMPANION_EXTS,
+    LAST_SYNC_REL,
     LEDGER_REL,
     MANIFEST_REL,
     NO_WINDOW,
@@ -147,6 +148,28 @@ def move_file(src: Path, dst: Path) -> None:
     else:
         os.rename(src, dst)
     src.with_name("._" + src.name).unlink(missing_ok=True)
+
+
+def load_last_sync(device: Path) -> dict | None:
+    return read_json(device / LAST_SYNC_REL, None)
+
+
+def save_last_sync(device: Path, record: dict) -> None:
+    write_json(device / LAST_SYNC_REL, record)
+
+
+def rockbox_info(device: Path) -> dict[str, str]:
+    """Target and version from /.rockbox/rockbox-info.txt ("Target: ..." lines), if there is one."""
+    try:
+        text = (device / ROCKBOX_DIR / "rockbox-info.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    info = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip().lower() in ("target", "version", "target id", "memory"):
+            info[key.strip().lower()] = value.strip()
+    return info
 
 
 def load_manifest(device: Path) -> dict:
