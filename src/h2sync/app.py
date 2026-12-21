@@ -1,5 +1,7 @@
 import logging
 import mimetypes
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,7 +15,7 @@ from h2sync.config import Config, get_config
 from h2sync.deps import AppState
 from h2sync.routers import players, servers, session
 from h2sync.services.common import SyncError
-from h2sync.services.players import Busy
+from h2sync.services.players import Busy, Watcher
 
 WEB_DIR = Path(__file__).parent / "web"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -36,8 +38,21 @@ def same_site(request: Request, allowed: list[str]) -> bool:
 
 def create_app(config: Config | None = None) -> FastAPI:
     config = config or get_config()
-    app = FastAPI(title="H2Sync", version="0.2.0", docs_url="/api/docs", openapi_url="/api/openapi.json")
-    app.state.h2sync = AppState(config)
+    state = AppState(config)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        watcher = Watcher(state.players, config.watch_interval) if config.watch else None
+        if watcher:
+            watcher.start()
+        yield
+        if watcher:
+            watcher.stop()
+
+    app = FastAPI(
+        title="H2Sync", version="0.2.0", docs_url="/api/docs", openapi_url="/api/openapi.json", lifespan=lifespan
+    )
+    app.state.h2sync = state
     allowed = [o.rstrip("/") for o in config.allowed_origins]
 
     @app.middleware("http")

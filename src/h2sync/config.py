@@ -27,10 +27,24 @@ class Config(BaseSettings):
     # Origins allowed to send changes besides the page's own host, e.g.
     # "https://h2sync.example.ts.net" when a proxy rewrites the Host header.
     allowed_origins: list[str] = []
+    # Watch for players being plugged in (and sync the ones set to sync automatically).
+    watch: bool = True
+    watch_interval: float = 2.0
+    # Gotify, for notifications about automatic syncs. The token is an
+    # application token, read from a file so it can be a secret.
+    gotify_url: str | None = None
+    gotify_token_file: Path | None = None
+    # Where the page is reached from a phone; notifications open it.
+    public_url: str | None = None
 
     @property
     def home_dir(self) -> Path:
         return self.home.expanduser()
+
+    def gotify_token(self) -> str | None:
+        if self.gotify_token_file is None:
+            return None
+        return self.gotify_token_file.expanduser().read_text(encoding="utf-8").strip() or None
 
     def password(self) -> str | None:
         if self.password_file is None:

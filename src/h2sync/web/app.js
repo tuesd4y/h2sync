@@ -430,6 +430,7 @@ function renderLcd() {
   }
   if (ph === "ready" && pl) {
     if (st.device?.ejected) return setLcd(`It's safe to unplug ${p.name}`, "");
+    if (p.review) return setLcd(`${p.name} needs a look`, "Not synced automatically. Check the changes, then sync.");
     if (pl.nothing_to_do) {
       const last = p.last_sync;
       const done = last && !last.cancelled
@@ -463,6 +464,10 @@ function renderSummary() {
   const cap = pl?.capacity;
   const banners = [];
   if (st?.error) banners.push(`<div class="banner error"><p>${esc(st.error)}</p></div>`);
+  if (p.review)
+    banners.push(
+      `<div class="banner"><p><strong>Not synced automatically:</strong> ${esc(p.review.join("; "))}. Check the changes, then press Sync.</p></div>`,
+    );
   const notes = [...(p.notes || [])];
   if (link.slow) notes.unshift(`${p.name} is connected at USB Full Speed: copying will crawl. Try another cable or port.`);
   if (pl && !pl.fits) notes.unshift(`Not enough space: ${fmtBytes(pl.download_bytes)} to copy, ${fmtBytes(dev.free)} free.`);

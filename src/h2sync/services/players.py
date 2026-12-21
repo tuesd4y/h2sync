@@ -1,10 +1,13 @@
 """Players: the cards H2Sync knows, whether they're plugged in, and the run
-(plan, then sync) for each one."""
+(plan, then sync) for each one. On the NAS, a watcher notices players being
+plugged in and syncs the ones set to sync automatically."""
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,14 +15,20 @@ from typing import Any
 
 from h2sync.services.common import ROCKBOX_DIR, SyncError, read_json, write_json
 from h2sync.services.device import eject_device, list_volumes, load_last_sync, rockbox_info, volume_label
+from h2sync.services.formatting import plural
+from h2sync.services.notify import HIGH, LOW, NoNotifier, Notifier
 from h2sync.services.report import plan_notes
-from h2sync.services.run import Run, plan_worker, start_execution
+from h2sync.services.run import Run
 from h2sync.services.selection import load_device_settings, make_cfg, player_identity, playlist_selection
 from h2sync.services.servers import Settings
 from h2sync.services.subsonic import Subsonic
 
+log = logging.getLogger("h2sync.players")
+
 PLAYERS_REL = "players.json"
+EJECT_DIR = ".eject"
 IDLE_PHASES = ("planning", "ready", "done", "cancelled", "error")
+CARD_OPTIONS = ("player_name", "scrobble", "remove_gone", "organize", "covers")
 
 
 class Busy(SyncError):
@@ -34,9 +43,33 @@ def looks_like_player(path: Path) -> bool:
     return (path / ROCKBOX_DIR).is_dir() or (path / ".h2sync").is_dir()
 
 
+def review_reasons(plan: dict) -> list[str]:
+    """Why a plan shouldn't run without someone looking at it first."""
+    reasons = []
+    if not plan["fits"]:
+        reasons.append("it doesn't fit on the card")
+    if plan["big_removal"]:
+        reasons.append(f"it would remove {plural(plan['deletions'], 'song')}")
+    if plan.get("inherited"):
+        reasons.append(f"the choices were made for another server ({plan['inherited']})")
+    if plan.get("missing_picks"):
+        reasons.append(f"{plural(plan['missing_picks'], "choice isn't", "choices aren't")} on the server any more")
+    return reasons
+
+
+def result_line(result: dict) -> str:
+    parts = [
+        f"{plural(result.get('downloaded', 0), 'song')} copied",
+        f"{result['deleted']} removed" if result.get("deleted") else "",
+        f"{plural(result['scrobbled'], 'play')} sent" if result.get("scrobbled") else "",
+        f"{result['failed']} failed" if result.get("failed") else "",
+    ]
+    return ", ".join(p for p in parts if p)
+
+
 class PlayerStore:
     """Settings H2Sync keeps per player on this computer (not on the card):
-    name, whether to sync automatically, when it was last seen."""
+    name, whether to sync automatically, when it was last seen and synced."""
 
     def __init__(self, path: Path):
         self.path = path
@@ -49,7 +82,7 @@ class PlayerStore:
 
     def update(self, pid: str, **values: Any) -> dict[str, Any]:
         with self.lock:
-            entry = self.data.setdefault(pid, {"auto_sync": False})
+            entry = self.data.setdefault(pid, {"auto_sync": False, "first_seen": now()})
             entry.update(values)
             write_json(self.path, self.data)
             return dict(entry)
@@ -67,6 +100,9 @@ class Player:
     connected: bool = False
     run: Run | None = None
     library: list[dict] | None = field(default=None, repr=False)
+    # Set when an automatic sync stopped for someone to look at the plan.
+    review: list[str] | None = None
+    new: bool = False
 
     @property
     def phase(self) -> str:
@@ -85,12 +121,16 @@ class Players:
         devices_dir: Path | None = None,
         extra_devices: list[Path] | None = None,
         scan_volumes: bool = True,
+        notifier: Notifier | None = None,
+        api_factory: Callable[[dict], Any] = Subsonic,
     ):
         self.servers = servers
         self.store = store
         self.devices_dir = devices_dir
         self.extra_devices = list(extra_devices or [])
         self.scan_volumes = scan_volumes
+        self.notifier = notifier or NoNotifier()
+        self.api_factory = api_factory
         self.lock = threading.RLock()
         self.by_id: dict[str, Player] = {}
         for pid in store.ids():
@@ -117,6 +157,7 @@ class Players:
             for path in found:
                 ident = player_identity(path, volume_label(path))
                 player = self.by_id.get(ident["id"]) or Player(ident["id"], ident["name"], path)
+                player.new = not self.store.get(player.id)
                 player.name, player.path, player.connected = ident["name"], path, True
                 self.by_id[player.id] = player
                 seen.add(player.id)
@@ -149,13 +190,14 @@ class Players:
             raise SyncError(f"Sign in to {server['name']} again: the saved login is missing.")
         return server
 
-    def api(self) -> Subsonic:
-        return Subsonic(self.server())
+    def api(self) -> Any:
+        return self.api_factory(self.server())
 
     # ------------------------------------------------ runs
 
-    def plan(self, pid: str) -> Run:
-        """Starts a fresh plan for the player, replacing any plan not yet synced."""
+    def plan(self, pid: str, wait: bool = False) -> Run:
+        """Starts a fresh plan for the player, replacing any plan not yet synced.
+        With wait, returns once the plan is ready (or failed)."""
         with self.lock:
             player = self.connected(pid)
             if player.busy:
@@ -164,19 +206,26 @@ class Players:
                 player.run.cancel_event.set()
             server = self.server()
             assert player.path is not None
-            run = Run(make_cfg(player.path, server), Subsonic(server))
+            run = Run(make_cfg(player.path, server), self.api_factory(server))
             player.run = run
             player.library = None
-        threading.Thread(target=self._plan, args=(player, run), daemon=True).start()
+            player.review = None
+        if wait:
+            self._plan(player, run)
+        else:
+            threading.Thread(target=self._plan, args=(player, run), daemon=True).start()
         return run
 
     def _plan(self, player: Player, run: Run) -> None:
-        plan_worker(run)
+        try:
+            run.build_plan()
+        except Exception as exc:
+            run.update(error=str(exc), phase="error", step="Failed")
         with self.lock:
             if player.run is run and run.library is not None:
                 player.library = run.library
 
-    def sync(self, pid: str, remove_gone: bool | None = None, run_id: str | None = None) -> Run:
+    def sync(self, pid: str, remove_gone: bool | None = None, run_id: str | None = None, wait: bool = False) -> Run:
         """Syncs the plan that's ready. With run_id, only if that is still the plan
         (so what was shown is what syncs)."""
         with self.lock:
@@ -192,8 +241,23 @@ class Players:
             if remove_gone is not None:
                 run.remove_orphans = remove_gone
             run.update(phase="scrobbles", step="Starting")
-        start_execution(run)
+            player.review = None
+        if wait:
+            self._execute(player, run)
+        else:
+            threading.Thread(target=self._execute, args=(player, run), daemon=True).start()
         return run
+
+    def _execute(self, player: Player, run: Run) -> None:
+        try:
+            run.execute()
+        except Exception as exc:
+            run.update(error=str(exc), phase="error", step="Failed")
+            run.log(f"Error: {exc}", "error")
+        if player.path:
+            record = load_last_sync(player.path)
+            if record:
+                self.store.update(player.id, last_sync=record)
 
     def cancel(self, pid: str) -> None:
         player = self.get(pid)
@@ -206,13 +270,77 @@ class Players:
             if player.busy:
                 raise Busy(f"{player.name} is syncing")
             assert player.path is not None
-            ok, message = eject_device(player.path)
-            if not ok:
-                raise SyncError(message)
+            if self.devices_dir and player.path.parent == self.devices_dir:
+                message = self._request_unmount(player.path)
+            else:
+                ok, message = eject_device(player.path)
+                if not ok:
+                    raise SyncError(message)
             player.connected = False
             if player.run:
                 player.run.update(device={"ejected": True})
             return message
+
+    def _request_unmount(self, path: Path) -> str:
+        """The container can't unmount the host's mount: it leaves a request
+        that a systemd path unit on the host picks up (see deploy/)."""
+        if hasattr(os, "sync"):
+            os.sync()
+        request = path.parent / EJECT_DIR / path.name
+        request.parent.mkdir(exist_ok=True)
+        request.write_text(now(), encoding="utf-8")
+        return "Unmounting. Unplug the player once it's gone from the list."
+
+    # ------------------------------------------------ plugged in
+
+    def on_connect(self, pid: str) -> None:
+        """A player was just plugged in: sync it if it's set to, else plan so
+        the page is ready."""
+        player = self.get(pid)
+        stored = self.store.get(pid)
+        if player.new:
+            self.notifier.send(
+                f"New player: {player.name}", "Open H2Sync to choose its music and turn on automatic sync.", LOW
+            )
+        try:
+            if stored.get("auto_sync"):
+                self.autosync(pid)
+            else:
+                self.plan(pid)
+        except SyncError as exc:
+            log.warning("%s: %s", player.name, exc)
+
+    def autosync(self, pid: str) -> None:
+        """Plan, then sync and eject when the plan is safe to run unattended;
+        otherwise leave it for review. Notifies either way."""
+        player = self.get(pid)
+        name = player.name
+        run = self.plan(pid, wait=True)
+        if run.state["phase"] != "ready":
+            self.notifier.send(f"{name} couldn't sync", run.state.get("error") or "The check failed.", HIGH)
+            return
+        plan = run.state["plan"]
+        reasons = review_reasons(plan)
+        if reasons:
+            player.review = reasons
+            self.notifier.send(
+                f"{name} needs a look",
+                f"Not synced automatically: {'; '.join(reasons)}. Open H2Sync to check the changes and sync.",
+                HIGH,
+            )
+            return
+        if plan["nothing_to_do"]:
+            self.eject(pid)
+            self.notifier.send(f"{name} is up to date", "Nothing to copy. It's safe to unplug.", LOW)
+            return
+        run = self.sync(pid, run_id=run.id, wait=True)
+        result = run.state.get("result") or {}
+        if run.state["phase"] != "done":
+            error = run.state.get("error") or "The sync was cancelled."
+            self.notifier.send(f"{name} didn't finish syncing", error, HIGH)
+            return
+        self.eject(pid)
+        self.notifier.send(f"{name} synced", f"{result_line(result)}. It's safe to unplug.")
 
     # ------------------------------------------------ views
 
@@ -226,6 +354,7 @@ class Players:
             "phase": player.phase,
             "run_id": player.run.id if player.run else None,
             "auto_sync": bool(stored.get("auto_sync")),
+            "review": player.review,
             "last_seen": stored.get("last_seen"),
             "last_sync": stored.get("last_sync"),
             "rockbox": {},
@@ -252,4 +381,36 @@ class Players:
         return out
 
 
-CARD_OPTIONS = ("player_name", "scrobble", "remove_gone", "organize", "covers")
+class Watcher:
+    """Checks for players being plugged in or out every few seconds."""
+
+    def __init__(self, players: Players, interval: float = 2.0):
+        self.players = players
+        self.interval = interval
+        self.stop_event = threading.Event()
+        self.known: set[str] = set()
+        self.thread = threading.Thread(target=self._loop, name="h2sync-watcher", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def check(self) -> list[str]:
+        """One look: returns the players that were just plugged in, and handles them."""
+        listed = self.players.refresh()
+        connected = {p.id for p in listed if p.connected}
+        arrived = sorted(connected - self.known)
+        self.known = connected
+        for pid in arrived:
+            threading.Thread(target=self.players.on_connect, args=(pid,), daemon=True).start()
+        return arrived
+
+    def _loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                self.check()
+            except Exception:
+                log.exception("Looking for players failed")
+            self.stop_event.wait(self.interval)
