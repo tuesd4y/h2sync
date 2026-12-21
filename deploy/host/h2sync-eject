@@ -1,0 +1,20 @@
+#!/bin/sh
+# Unmounts players H2Sync asked to eject: the container writes
+# /srv/h2sync/devices/.eject/<name>, h2sync-eject.path starts this.
+# Every request is removed, also unexpected ones, so the path unit settles.
+set -eu
+base=${H2SYNC_DEVICES:-/srv/h2sync/devices}
+find "$base/.eject" -mindepth 1 -maxdepth 1 2>/dev/null | while read -r request; do
+  name=$(basename "$request")
+  case "$name" in
+    .*) ;;
+    *)
+      if mountpoint -q "$base/$name"; then
+        sync
+        systemd-umount "$base/$name" || umount "$base/$name"
+        rmdir "$base/$name" 2>/dev/null || true
+      fi
+      ;;
+  esac
+  rm -rf "$request"
+done

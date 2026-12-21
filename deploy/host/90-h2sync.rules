@@ -1,0 +1,5 @@
+# Mounts H2Sync players under /srv/h2sync/devices/<filesystem UUID> when they
+# are plugged in. Only the cards listed here are mounted; other USB disks are
+# left alone. One line per player; find the UUID with h2sync-identify.
+# systemd-mount binds the mount to the device, so pulling the card unmounts it.
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_FS_UUID}=="1234-ABCD", RUN{program}+="/usr/bin/systemd-mount --no-block --automount=no --collect --options=flush,noatime $devnode /srv/h2sync/devices/$env{ID_FS_UUID}"

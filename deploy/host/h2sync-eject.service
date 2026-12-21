@@ -1,0 +1,6 @@
+[Unit]
+Description=Unmount players H2Sync ejected
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/h2sync-eject

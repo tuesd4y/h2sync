@@ -1,0 +1,10 @@
+#!/bin/sh
+# Lists USB disks and their partitions, to find the UUID of a player's music
+# partition for 90-h2sync.rules (or the h2sync_players Ansible variable).
+found=
+for disk in $(lsblk -ndo PATH,TRAN | awk '$2 == "usb" { print $1 }'); do
+  found=1
+  lsblk -o PATH,FSTYPE,LABEL,UUID,SIZE,MODEL "$disk"
+  echo
+done
+[ -n "$found" ] || echo "No USB disks found. Plug in the player (Rockbox: USB mode) and try again."

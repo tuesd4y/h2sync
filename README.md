@@ -61,6 +61,15 @@ Artist, genre and starred choices need this version. An older H2Sync ignores
 them and plans to remove the tracks only they brought; it asks first when
 that's a large part of the device.
 
+## On a NAS
+
+`ghcr.io/tuesd4y/h2sync` runs the web interface and watches for players. When
+a player set to sync automatically is plugged into the NAS, H2Sync sends its
+plays, copies what changed and ejects it, and waits for you instead when the
+sync would remove a lot. Open the page from your phone and add it to the home
+screen. See [deploy/README.md](deploy/README.md) and
+[compose.example.yaml](compose.example.yaml).
+
 ## Development
 
 ```
