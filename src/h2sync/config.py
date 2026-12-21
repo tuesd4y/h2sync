@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,6 +37,12 @@ class Config(BaseSettings):
     gotify_token_file: Path | None = None
     # Where the page is reached from a phone; notifications open it.
     public_url: str | None = None
+
+    @field_validator("devices_dir", "password_file", "gotify_url", "gotify_token_file", "public_url", mode="before")
+    @classmethod
+    def empty_is_unset(cls, value: object) -> object:
+        """An empty environment variable (as Ansible or compose may pass) means not set."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @property
     def home_dir(self) -> Path:
