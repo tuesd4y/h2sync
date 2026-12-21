@@ -44,6 +44,7 @@ Usage:
   h2sync.py plan                  print the plan and exit
   h2sync.py list                  server playlists, artists, genres and albums, and which ones sync
   h2sync.py pick|unpick [--artist NAME] [--genre NAME] [--album "ARTIST - ALBUM"] [--playlist NAME]
+                        [--starred]
                                   choose what the device keeps (each option can repeat)
 Options: --home DIR, --device PATH, --server NAME
 """
@@ -113,7 +114,7 @@ DEVICE_DEFAULTS = {
     "min_play_fraction": 0.5,
     "min_play_seconds": 240,
     # server key -> {"names": [...], "patterns": [...], "albums": [album ids], "tracks": [song ids],
-    #                "artists": [artist ids], "genres": [genre names],
+    #                "artists": [artist ids], "genres": [genre names], "starred": bool,
     #                "labels": {album, song or artist id: "Artist - Album" / "Artist - Title" / "Artist"}}
     "playlists": {},
     "last_server": None,  # server key whose choices were saved last
@@ -224,12 +225,14 @@ def save_device_settings(device: Path, data: dict) -> None:
 
 SELECTION_KEYS = ("names", "patterns", "albums", "tracks", "artists", "genres")
 LABELLED_KEYS = ("albums", "tracks", "artists")
+STARRED_PLAYLIST = "Starred"
 
 
 def playlist_selection(device_settings: dict, server: dict) -> dict:
     """What this device keeps from this server: playlists by name or name
     pattern, whole albums by id, single tracks by song id, every album of an
-    artist by artist id, and every track of a genre by genre name.
+    artist by artist id, every track of a genre by genre name, and, with
+    "starred", everything starred on the server.
 
     A server the device has no choices for yet (a new address, or a new
     server) starts from the choices saved last, marked with "inherited", so
@@ -243,6 +246,7 @@ def playlist_selection(device_settings: dict, server: dict) -> dict:
         sel = stored[inherited]
     sel = sel or {}
     out = {k: list(sel.get(k, [])) for k in SELECTION_KEYS}
+    out["starred"] = bool(sel.get("starred"))
     out["labels"] = dict(sel.get("labels", {}))
     out["inherited"] = inherited
     return out
@@ -255,7 +259,10 @@ def save_selection(device: Path, server: dict, labels: dict | None = None, **cha
     ds = load_device_settings(device)
     sel = playlist_selection(ds, server)
     for k, v in changes.items():
-        sel[k] = list(v) if k == "patterns" else unique_genres(v) if k == "genres" else sorted(set(v))
+        if k == "starred":
+            sel[k] = bool(v)
+        else:
+            sel[k] = list(v) if k == "patterns" else unique_genres(v) if k == "genres" else sorted(set(v))
     keep = {i for k in LABELLED_KEYS for i in sel[k]}
     sel["labels"] = {k: v for k, v in {**sel["labels"], **(labels or {})}.items() if k in keep}
     sel.pop("inherited", None)
@@ -276,7 +283,7 @@ def unique_genres(names) -> list[str]:
 
 
 def nothing_selected(selection: dict) -> bool:
-    return not any(selection.get(k) for k in SELECTION_KEYS)
+    return not (selection.get("starred") or any(selection.get(k) for k in SELECTION_KEYS))
 
 
 def selected(name: str, selection: dict) -> bool:
@@ -388,6 +395,9 @@ class Subsonic:
     def artist_album_ids(self, artist_id: str) -> list[str]:
         albums = self.call("getArtist", [("id", artist_id)]).get("artist", {}).get("album", [])
         return [a["id"] for a in albums]
+
+    def starred(self) -> dict:
+        return self.call("getStarred2").get("starred2", {})
 
     def genres(self) -> list[dict]:
         return self.call("getGenres").get("genres", {}).get("genre", [])
@@ -956,6 +966,10 @@ class Run:
             playlist_tracks[pl["name"]] = [e["id"] for e in entries]
             for e in entries:
                 wanted.setdefault(e["id"], by_id.get(e["id"], e))
+        starred = None
+        if cfg["selection"]["starred"]:
+            self.update(step="Reading what's starred")
+            starred = self.api.starred()
 
         self.update(step="Scanning the device")
         manifest = load_manifest(device)
@@ -1050,7 +1064,8 @@ class Run:
                 if s_.get("albumId"):
                     artist_albums[aid].add(s_["albumId"])
                 artist_names.setdefault(aid, name)
-        no_album_artists = bool(sel["artists"]) and not artist_names
+        starred_artists = {a["id"] for a in (starred or {}).get("artist", [])}
+        no_album_artists = bool(sel["artists"] or starred_artists) and not artist_names
         if no_album_artists:
             self.update(step="Reading artists")
             artist_names = {a["id"]: a.get("name") or "" for a in self.api.artists()}
@@ -1060,9 +1075,23 @@ class Run:
         artist_hits = {a: refind(a, artist_names.keys(), by_artist_label) for a in sel["artists"]}
         found_artists = sorted({a for a in artist_hits.values() if a}, key=lambda a: artist_names[a].casefold())
         if no_album_artists:
-            for aid in found_artists:
+            for aid in {*found_artists, *starred_artists}:
                 artist_albums[aid] = set(self.api.artist_album_ids(aid))
         artist_whole = {alb for aid in found_artists for alb in artist_albums[aid]}
+
+        # Starred songs, albums (whole) and artists (all their albums), read
+        # fresh each time, plus a playlist of the songs, newest star first.
+        starred_whole: set[str] = set()
+        starred_songs: list[str] = []
+        starred_name = None
+        if starred is not None:
+            starred_whole = {a["id"] for a in starred.get("album", [])}
+            starred_whole |= {alb for aid in starred_artists for alb in artist_albums.get(aid, ())}
+            songs = sorted(starred.get("song", []), key=lambda e: e.get("starred") or "", reverse=True)
+            starred_songs = list(dict.fromkeys(e["id"] for e in songs))
+            for e in songs:
+                wanted.setdefault(e["id"], by_id.get(e["id"], e))
+            starred_name = STARRED_PLAYLIST if STARRED_PLAYLIST not in playlist_tracks else "Starred songs"
 
         # A genre brings every track tagged with it, not whole albums.
         chosen_genres = {label_key(g): g for g in sel["genres"]}
@@ -1089,12 +1118,21 @@ class Run:
                 pick_why[s_["id"]].add("whole album chosen")
             if album in artist_whole:
                 pick_why[s_["id"]].add("artist chosen")
+            if album in starred_whole:
+                pick_why[s_["id"]].add("starred")
             if s_["id"] in genre_songs:
                 pick_why[s_["id"]].add("genre chosen")
         for t in sorted(track_picks):
             pick_why[t].add("tracks chosen")
+        for sid in starred_songs:
+            pick_why[sid].add("starred")
         for sid in pick_why:
-            wanted.setdefault(sid, by_id[sid])
+            wanted.setdefault(sid, by_id.get(sid) or wanted.get(sid))
+        # The playlist is written like a server one, but its songs are there
+        # because they're starred, not because of a playlist.
+        listed_tracks = dict(playlist_tracks)
+        if starred_name:
+            playlist_tracks[starred_name] = starred_songs
         picked = [by_id[sid] for sid, why in pick_why.items() if why & {"whole album chosen", "tracks chosen"}]
 
         # A chosen playlist the server doesn't have (renamed, or another
@@ -1172,6 +1210,12 @@ class Run:
         artists = [pick_summary(artist_names[a], [s["id"] for s in library if s.get("albumId") in artist_albums[a]])
                    for a in found_artists]
         genres = [pick_summary(name, genre_ids[g]) for g, name in chosen_genres.items()]
+        starred_plan = None
+        if starred is not None:
+            ids = [sid for sid, why in pick_why.items() if "starred" in why and sid in by_id]
+            starred_plan = {**pick_summary("Starred", ids), "songs": len(starred_songs),
+                            "albums": len(starred.get("album", [])), "artists": len(starred_artists),
+                            "playlist": starred_name}
 
         # Plays from the playback log. Paths may be from before this run's
         # moves, so every old and new path maps to its song.
@@ -1203,7 +1247,7 @@ class Run:
                               "label": song_label(by_id.get(sid, {"id": sid}))})
 
         device_albums = self._device_albums(library, by_id, wanted, layout, downloads, deletions,
-                                            playlist_tracks, pick_why, unmatched_files)
+                                            listed_tracks, pick_why, unmatched_files)
 
         download_bytes = sum(d["size"] for d in downloads)
         freed = sum(d["size"] for d in deletions) + sum(d["size"] for d in duplicates)
@@ -1227,6 +1271,7 @@ class Run:
             "albums": albums,
             "artists": artists,
             "genres": genres,
+            "starred": starred_plan,
             "device_albums": device_albums,
             "missing_picks": missing_picks,
             "lost_picks": lost_picks,
@@ -1310,8 +1355,8 @@ class Run:
             if sid in in_playlists:
                 g["why"].add("playlists")
             g["why"] |= pick_why.get(sid, set())
-        order = ["whole album chosen", "artist chosen", "genre chosen", "tracks chosen", "playlists",
-                 "your own files"]
+        order = ["whole album chosen", "artist chosen", "starred", "genre chosen", "tracks chosen",
+                 "playlists", "your own files"]
         rows = []
         for key, g in groups.items():
             rows.append({"name": name_of(g["song"]), "on": g["on"], "after": g["after"],
@@ -1729,6 +1774,7 @@ def print_plan(state: dict) -> None:
     whole = sum(1 for a in plan["albums"] if a["whole"])
     rows.append(("Chosen", f"{len(plan['playlists'])} playlists · {plural(len(plan['artists']), 'artist')} · "
                  f"{plural(len(plan['genres']), 'genre')} · {whole} albums · "
+                 + ("starred · " if plan["starred"] else "") +
                  f"{sum(a['tracks'] for a in plan['albums'] if not a['whole'])} single tracks · "
                  f"{plan['tracks_total']} tracks in all · {plan['on_device']} already on the device"))
     for note in plan_notes(plan):
@@ -1858,7 +1904,8 @@ def find_named(query: str, candidates: dict[str, str], kind: str) -> str:
     raise SyncError(f"no {kind} called “{query}” on the server.{hint}")
 
 
-def change_picks(device: Path, server: dict, api: Subsonic, wanted: dict[str, list[str]], add: bool) -> int:
+def change_picks(device: Path, server: dict, api: Subsonic, wanted: dict[str, list[str]], add: bool,
+                 starred: bool = False) -> int:
     """Adds (pick) or removes (unpick) choices given by name. Unpicking looks
     at what's chosen first, so a choice the server no longer has can go too."""
     sel = playlist_selection(load_device_settings(device), server)
@@ -1887,6 +1934,9 @@ def change_picks(device: Path, server: dict, api: Subsonic, wanted: dict[str, li
             elif hit in changes[key]:
                 changes[key].remove(hit)
             print(f"{'+' if add else '-'} {kind} {candidates[hit]}")
+    if starred:
+        changes["starred"] = add
+        print(f"{'+' if add else '-'} starred (songs, albums and artists, with a {STARRED_PLAYLIST} playlist)")
     save_selection(device, server, labels=new_labels, **changes)
     print(f"Saved for {device}. Run 'plan' to see what changes on the device.")
     return 0
@@ -1905,6 +1955,8 @@ def main() -> int:
     for kind in PICK_KINDS:
         parser.add_argument(f"--{kind}", action="append", default=[], metavar="NAME",
                             help=f"pick/unpick: a{'n' * (kind[0] in 'aeiou')} {kind} by name")
+    parser.add_argument("--starred", action="store_true",
+                        help="pick/unpick: everything starred on the server, with a Starred playlist")
     args = parser.parse_args()
 
     if sys.stdout is None:  # pythonw on Windows: keep a log for troubleshooting
@@ -1933,14 +1985,19 @@ def main() -> int:
             if not device:
                 raise SyncError("no device: pass --device")
             wanted = {k: getattr(args, k) for k in PICK_KINDS if getattr(args, k)}
-            if not wanted:
-                raise SyncError(f"{args.command}: name at least one --artist, --genre, --album or --playlist")
-            return change_picks(device, server, api, wanted, add=args.command == "pick")
+            if not (wanted or args.starred):
+                raise SyncError(f"{args.command}: name at least one --artist, --genre, --album or --playlist, "
+                                "or give --starred")
+            return change_picks(device, server, api, wanted, add=args.command == "pick", starred=args.starred)
         if args.command == "list":
             sel = (playlist_selection(load_device_settings(device), server) if device
                    else {k: [] for k in SELECTION_KEYS})
             for p in sorted(api.playlists(), key=lambda p: p["name"].lower()):
                 print(f"{'*' if selected(p['name'], sel) else ' '} {p['name']}  ({p.get('songCount', 0)} songs)")
+            if sel.get("starred"):
+                st = api.starred()
+                print(f"\nStarred: on · {plural(len(st.get('song', [])), 'song')}, "
+                      f"{plural(len(st.get('album', [])), 'album')}, {plural(len(st.get('artist', [])), 'artist')}")
             chosen_artists = set(sel["artists"])
             if chosen_artists:
                 server_artists = api.artists()

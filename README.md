@@ -10,7 +10,9 @@ too.
 - **Playlists, artists, genres and albums to the device.** Choose Navidrome
   playlists (by name or name pattern), artists (every album they're the album
   artist of, including new ones), genres (every track tagged with it), whole
-  albums or single tracks. The tracks are copied as the original files into
+  albums or single tracks, or everything you've starred on the server (with a
+  `/Playlists/Starred.m3u8` of the starred songs, newest first). The tracks
+  are copied as the original files into
   `/Music/<Album Artist>/<Album> (<Year>)/<NN> - <Title>.<ext>`, with a
   `cover.jpg` per album and `/Playlists/<name>.m3u8` for Rockbox.
 - **Plays back to the server.** Plays from Rockbox's `playback.log` are sent to
@@ -70,10 +72,11 @@ python3 h2sync.py sync       # sync in the terminal (--yes to skip the prompt,
 python3 h2sync.py list       # server playlists, artists and genres, and which ones sync
 python3 h2sync.py pick --artist "Portishead" --genre Jazz   # choose by name
 python3 h2sync.py unpick --genre Jazz                       # (--album, --playlist too)
+python3 h2sync.py pick --starred                            # everything starred, plus a Starred playlist
 python3 -m unittest discover tests                          # run the tests
 ```
 
-Artist and genre choices need this version. An older H2Sync ignores them and
+Artist, genre and starred choices need this version. An older H2Sync ignores them and
 plans to remove the tracks only they brought; it asks first when that's a large
 part of the device.
 

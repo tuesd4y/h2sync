@@ -25,6 +25,7 @@ RUNNING = ["scrobbles", "organize", "transfer", "covers", "playlists", "cleanup"
 STEP_LABELS = ["Plays", "Organize", "Copy", "Covers", "Playlists", "Clean up"]
 IDLE = ("setup", "planning", "ready", "done", "cancelled", "error")
 RED, AMBER, GREEN = "#c4302b", "#b26a00", "#1f8a4c"
+STARRED_TEXT = "Keep everything starred on the server, with a Starred playlist"
 
 
 def rate(n) -> str:
@@ -149,6 +150,12 @@ class Window:
             self.pick_summary[kind].grid(row=row, column=1, sticky="w", pady=2)
             self.b_pick[kind] = ttk.Button(setup, text="Choose…", command=lambda k=kind: self.pick_dialog(k))
             self.b_pick[kind].grid(row=row, column=2, sticky="w", padx=(8, 0))
+
+        ttk.Label(setup, text="Starred", style="Key.TLabel").grid(row=6, column=0, sticky="w", padx=(0, 10))
+        self.starred = tk.BooleanVar(value=False)
+        self.starred_box = ttk.Checkbutton(setup, variable=self.starred, command=self.toggle_starred,
+                                           text=STARRED_TEXT)
+        self.starred_box.grid(row=6, column=1, columnspan=2, sticky="w", pady=2)
 
         self.notes = tk.Label(outer, justify="left", anchor="w", wraplength=800, fg=RED, font=F.strong)
         self.notes.pack(fill="x", pady=(4, 0))
@@ -352,6 +359,8 @@ class Window:
             for w in (self.album_summary, *self.pick_summary.values()):
                 w.configure(text="")
             return
+        self.starred.set(sel["starred"])
+        self.starred_box.configure(text=STARRED_TEXT)
         for kind in ("artists", "genres"):
             names = [sel["labels"].get(x, x) for x in sel[kind]] if kind == "artists" else sel[kind]
             text = ", ".join(sorted(names, key=str.casefold))
@@ -641,6 +650,16 @@ class Window:
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()
         in_thread(load)
+
+    def toggle_starred(self):
+        if self.phase() not in IDLE or not (self.device and self.server):
+            return
+        try:
+            save_selection(self.device, self.server, starred=self.starred.get())
+        except OSError as exc:
+            messagebox.showerror("Couldn't save", str(exc), parent=self.root)
+            return
+        self.restart()
 
     def pick_dialog(self, kind: str):
         """Tick artists (every album they're the album artist of, kept whole)
@@ -1176,7 +1195,7 @@ class Window:
             self.root.title(base_title)
 
         busy = ph not in IDLE
-        pickers = (self.b_playlists, self.b_albums, *self.b_pick.values())
+        pickers = (self.b_playlists, self.b_albums, *self.b_pick.values(), self.starred_box)
         for w in (self.b_browse, self.b_edit_server, self.b_add_server, *pickers):
             w.state(["disabled"] if busy else ["!disabled"])
         for box in (self.device_box, self.server_box):
@@ -1203,7 +1222,7 @@ class Window:
         if ph == "ready" and p:
             if nothing_selected(p["selection"]):
                 info.append("Nothing chosen for this device yet: press Choose… next to Playlists, Albums, "
-                            "Artists or Genres.")
+                            "Artists or Genres, or tick Starred.")
             info += plan_notes(p)
             if not p["rockbox"]:
                 info.append(f"{name} has no .rockbox folder, so there are no plays to send.")
@@ -1314,6 +1333,11 @@ class Window:
             summary.append(" and ".join(x for x in (f"{whole} chosen whole" if whole else "",
                                                      f"{single} single tracks chosen" if single else "") if x))
         self.album_summary.configure(text=" · ".join(summary), foreground="")
+        st = p.get("starred")
+        if st:
+            self.starred_box.configure(
+                text=f"{STARRED_TEXT}: {plural(st['songs'], 'song')}, {plural(st['albums'], 'album')}, "
+                     f"{plural(st['artists'], 'artist')} · {st['tracks']} tracks, {fmt_bytes(st['bytes'])}")
         fill("Plays", [(x["label"], x["when"]) for x in s["items"]], s["pending"])
         fill("To copy", [(x["label"], fmt_bytes(x["size"])) for x in p["download_items"]], p["downloads"])
         fill("Organize", [(x["from"], x["to"]) for x in p["move_items"]], p["moves"])

@@ -48,19 +48,27 @@ def library():
 class FakeSubsonic:
     host = "navidrome.test"
 
-    def __init__(self, songs, artists=None):
+    def __init__(self, songs, artists=None, starred=None, playlists=None):
         self.songs = songs
         self._artists = artists
+        self._starred = starred or {}
+        self._playlists = playlists or {}
         self.artist_calls = 0
 
     def all_songs(self):
         return [dict(s) for s in self.songs]
 
     def playlists(self):
-        return []
+        return [{"id": name, "name": name, "songCount": len(ids)} for name, ids in self._playlists.items()]
 
     def playlist_songs(self, playlist_id):
-        return []
+        return [next(s for s in self.songs if s["id"] == i) for i in self._playlists[playlist_id]]
+
+    def starred(self):
+        by_id = {s["id"]: s for s in self.songs}
+        return {"song": [{**by_id[i], "starred": when} for i, when in self._starred.get("song", [])],
+                "album": [{"id": a} for a in self._starred.get("album", [])],
+                "artist": [{"id": a} for a in self._starred.get("artist", [])]}
 
     def artists(self):
         if self._artists is not None:
@@ -95,7 +103,7 @@ class FakeSubsonic:
         pass
 
 
-class SelectionTest(unittest.TestCase):
+class DeviceTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.device = Path(self.tmp.name)
@@ -123,6 +131,8 @@ class SelectionTest(unittest.TestCase):
     def wanted(self, run):
         return set(run.plan_data["wanted"])
 
+
+class SelectionTest(DeviceTest):
     def test_artist_brings_its_albums_whole_including_collaborations(self):
         self.choose(artists=["ar-rh"], labels={"ar-rh": "Radiohead"})
         run, plan = self.plan(FakeSubsonic(library()))
@@ -221,6 +231,59 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(sel["genres"], ["Trip-Hop", "Jazz"])
 
 
+STARS = {"song": [("s1", "2026-01-01T10:00:00Z"), ("s8", "2026-03-01T10:00:00Z")],
+         "album": ["al-du"], "artist": ["ar-ty"]}
+
+
+class StarredTest(DeviceTest):
+    def test_starred_songs_albums_and_artists_are_wanted(self):
+        self.choose(starred=True)
+        run, plan = self.plan(FakeSubsonic(library(), starred=STARS))
+        # s1, s8 starred songs; Dummy starred album; Thom Yorke's albums (Together, The Bends)
+        self.assertEqual(self.wanted(run), {"s1", "s8", "s6", "s7", "s5"})
+        self.assertEqual((plan["starred"]["songs"], plan["starred"]["albums"], plan["starred"]["artists"]),
+                         (2, 1, 1))
+        self.assertEqual(plan["starred"]["playlist"], "Starred")
+
+    def test_starred_playlist_is_written_newest_first_and_removed_when_turned_off(self):
+        self.choose(starred=True)
+        api = FakeSubsonic(library(), starred=STARS)
+        self.sync(api)
+        text = (self.device / "Playlists" / "Starred.m3u8").read_text(encoding="utf-8")
+        paths = [line for line in text.splitlines() if line.startswith("/")]
+        self.assertEqual(len(paths), 2)
+        self.assertIn("Black Star", paths[0])
+        self.assertIn("Airbag", paths[1])
+
+        self.choose(starred=False)
+        plan = self.sync(api)
+        self.assertFalse((self.device / "Playlists" / "Starred.m3u8").exists())
+        self.assertEqual(plan["deletions"], 5)
+
+    def test_server_playlist_called_starred_keeps_its_name(self):
+        self.choose(starred=True, names=["Starred"])
+        api = FakeSubsonic(library(), starred=STARS, playlists={"Starred": ["s3"]})
+        run, plan = self.plan(api)
+        self.assertEqual(plan["starred"]["playlist"], "Starred songs")
+        self.assertEqual(run.plan_data["playlist_tracks"], {"Starred": ["s3"], "Starred songs": ["s8", "s1"]})
+
+    def test_starred_is_its_own_reason_not_a_playlist(self):
+        self.choose(starred=True)
+        _, plan = self.plan(FakeSubsonic(library(), starred=STARS))
+        why = {r["name"]: r["why"] for r in plan["device_albums"]}
+        self.assertEqual(why["Radiohead - OK Computer (2000)"], "starred")
+        self.assertEqual(why["Portishead - Dummy (2000)"], "starred")
+
+    def test_starred_off_by_default(self):
+        sel = playlist_selection(load_device_settings(self.device), SERVER)
+        self.assertFalse(sel["starred"])
+        self.assertTrue(h2sync.nothing_selected(sel))
+        self.choose(starred=True)
+        sel = playlist_selection(load_device_settings(self.device), SERVER)
+        self.assertTrue(sel["starred"])
+        self.assertFalse(h2sync.nothing_selected(sel))
+
+
 class PickCommandTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -228,9 +291,9 @@ class PickCommandTest(unittest.TestCase):
         self.device = Path(self.tmp.name)
         self.api = FakeSubsonic(library())
 
-    def pick(self, add=True, **wanted):
+    def pick(self, add=True, starred=False, **wanted):
         with contextlib.redirect_stdout(io.StringIO()):
-            return change_picks(self.device, SERVER, self.api, wanted, add=add)
+            return change_picks(self.device, SERVER, self.api, wanted, add=add, starred=starred)
 
     def selection(self):
         return playlist_selection(load_device_settings(self.device), SERVER)
@@ -243,6 +306,12 @@ class PickCommandTest(unittest.TestCase):
         self.pick(add=False, artist=["Radiohead"], genre=["Trip-Hop"])
         sel = self.selection()
         self.assertEqual((sel["artists"], sel["genres"], sel["albums"]), ([], [], ["al-du"]))
+
+    def test_pick_and_unpick_starred(self):
+        self.pick(starred=True)
+        self.assertTrue(self.selection()["starred"])
+        self.pick(add=False, starred=True)
+        self.assertFalse(self.selection()["starred"])
 
     def test_unknown_name_suggests_close_ones(self):
         with self.assertRaisesRegex(SyncError, "Did you mean: “Radiohead”"):
