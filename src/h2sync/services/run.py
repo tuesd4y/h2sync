@@ -7,6 +7,7 @@ import shutil
 import threading
 import time
 import unicodedata
+import uuid
 from collections.abc import Container
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,6 +60,7 @@ class Run:
 
     def __init__(self, cfg: dict, api: Subsonic):
         self.cfg = cfg
+        self.id = uuid.uuid4().hex  # unique per run, unlike id(), which is reused
         self.api = api
         self.device = cfg["device"]
         self.lock = threading.Lock()

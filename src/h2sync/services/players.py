@@ -12,6 +12,7 @@ from typing import Any
 
 from h2sync.services.common import ROCKBOX_DIR, SyncError, read_json, write_json
 from h2sync.services.device import eject_device, list_volumes, load_last_sync, rockbox_info, volume_label
+from h2sync.services.report import plan_notes
 from h2sync.services.run import Run, plan_worker, start_execution
 from h2sync.services.selection import load_device_settings, make_cfg, player_identity, playlist_selection
 from h2sync.services.servers import Settings
@@ -175,12 +176,16 @@ class Players:
             if player.run is run and run.library is not None:
                 player.library = run.library
 
-    def sync(self, pid: str, remove_gone: bool | None = None) -> Run:
+    def sync(self, pid: str, remove_gone: bool | None = None, run_id: str | None = None) -> Run:
+        """Syncs the plan that's ready. With run_id, only if that is still the plan
+        (so what was shown is what syncs)."""
         with self.lock:
             player = self.connected(pid)
             run = player.run
             if run is None or run.state["phase"] != "ready":
                 raise SyncError(f"{player.name} has no plan ready: check it again first")
+            if run_id is not None and run.id != run_id:
+                raise SyncError("The plan changed since you looked at it. Check the changes and sync again.")
             plan = run.state["plan"] or {}
             if not plan.get("fits", True):
                 raise SyncError(f"Not enough space on {player.name}")
@@ -219,6 +224,7 @@ class Players:
             "connected": player.connected,
             "path": str(player.path) if player.path else None,
             "phase": player.phase,
+            "run_id": player.run.id if player.run else None,
             "auto_sync": bool(stored.get("auto_sync")),
             "last_seen": stored.get("last_seen"),
             "last_sync": stored.get("last_sync"),
@@ -232,6 +238,8 @@ class Players:
     def detail(self, player: Player) -> dict[str, Any]:
         out = self.summary(player)
         out["state"] = player.run.snapshot() if player.run else None
+        plan = (out["state"] or {}).get("plan")
+        out["notes"] = plan_notes(plan) if plan else []
         out["selection"] = None
         out["options"] = None
         if player.connected and player.path:

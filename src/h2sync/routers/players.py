@@ -42,7 +42,7 @@ def live(player: Player) -> dict:
         "id": player.id,
         "connected": player.connected,
         "phase": player.phase,
-        "run_id": f"{id(run):x}" if run else None,
+        "run_id": run.id if run else None,
         "has_plan": bool(run and run.state.get("plan")),
         "state": run.snapshot(include_plan=False) if run else None,
     }
@@ -58,7 +58,7 @@ async def player_events(pid: str, request: Request, state: StateDep) -> Streamin
         quiet = 0.0
         while not await request.is_disconnected():
             run = player.run
-            key = (id(run), run.state["version"] if run else None, player.connected)
+            key = (run.id if run else None, run.state["version"] if run else None, player.connected)
             if key != last_key:
                 last_key, quiet = key, 0.0
                 yield f"data: {json.dumps(live(player))}\n\n"
@@ -83,7 +83,7 @@ def plan(pid: str, state: StateDep) -> dict:
 @router.post("/{pid}/sync", status_code=202)
 def sync(pid: str, body: SyncIn, state: StateDep) -> dict:
     find(state, pid)
-    state.players.sync(pid, remove_gone=body.remove_gone)
+    state.players.sync(pid, remove_gone=body.remove_gone, run_id=body.run_id)
     return live(state.players.get(pid))
 
 

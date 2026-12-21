@@ -1,3 +1,109 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>H2Sync</title></head>
-<body><p>H2Sync is running. The interface is on its way.</p></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1a1e24" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="H2Sync">
+<title>H2Sync</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="top">
+    <div class="left">
+      <button class="btn" id="check" title="Read the server and the card again">Check again</button>
+      <select class="switcher" id="switcher" aria-label="Player"></select>
+    </div>
+    <div class="lcd" role="status" aria-live="polite">
+      <div class="line1" id="lcd1">Starting</div>
+      <div class="line2 num" id="lcd2"></div>
+      <div class="bar" id="lcdbar" hidden><i></i></div>
+    </div>
+    <div class="right">
+      <button class="btn quiet" id="theme" aria-label="Switch between light and dark">Dark</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <nav class="source" id="source" aria-label="Server and players"></nav>
+    <main class="content" id="content">
+      <div class="devhead" id="devhead" hidden>
+        <div>
+          <h1 id="pname"></h1>
+          <p class="sub num" id="psub"></p>
+        </div>
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" data-page="summary" aria-selected="true">Summary</button>
+          <button class="tab" role="tab" data-page="music" aria-selected="false">Music</button>
+        </div>
+      </div>
+      <section class="page" id="page-summary" role="tabpanel"></section>
+      <section class="page" id="page-music" role="tabpanel" hidden></section>
+      <section class="page" id="page-changes" role="tabpanel" hidden></section>
+      <section class="empty-page" id="page-empty" hidden></section>
+    </main>
+  </div>
+
+  <footer class="foot" id="foot" hidden>
+    <div class="cap">
+      <div class="capbar" id="capbar" aria-hidden="true"></div>
+      <div class="legend num" id="legend"></div>
+    </div>
+    <div class="actions">
+      <button class="btn quiet" id="showChanges">Show changes</button>
+      <button class="btn" id="eject" hidden>Eject</button>
+      <button class="btn primary" id="sync" disabled>Sync</button>
+    </div>
+  </footer>
+
+  <nav class="tabbar" id="tabbar" role="tablist" hidden>
+    <button role="tab" data-page="summary" aria-selected="true">Summary</button>
+    <button role="tab" data-page="music" aria-selected="false">Music</button>
+    <button role="tab" data-page="changes" aria-selected="false">Changes</button>
+  </nav>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" aria-label="Changes on the next sync">
+  <header><h2>Changes on the next sync</h2><button class="btn" id="closeDrawer">Close</button></header>
+  <div class="changes" id="drawerChanges"></div>
+</aside>
+
+<dialog id="serversDialog" aria-labelledby="serversTitle">
+  <h2 id="serversTitle">Servers</h2>
+  <ul class="server-list" id="serverList"></ul>
+  <form class="form" id="serverForm" autocomplete="off">
+    <input type="hidden" name="id">
+    <label><span>Name</span><input name="name" value="Navidrome" required></label>
+    <label><span>Address</span><input name="url" placeholder="https://music.example.net" required inputmode="url"></label>
+    <label><span>Username</span><input name="user" required autocapitalize="off" autocomplete="username"></label>
+    <label><span>Password</span><input name="password" type="password" autocomplete="current-password"></label>
+    <p class="hint">The password isn't stored: a login token made from it is. Changing your Navidrome password signs H2Sync out.</p>
+    <p class="error" id="serverError" hidden></p>
+    <div class="row-actions">
+      <button type="button" class="btn" id="serverCancel">Close</button>
+      <button type="submit" class="btn primary" id="serverSave">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirmDialog" aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle"></h2>
+  <p id="confirmText"></p>
+  <div class="form"><div class="row-actions">
+    <button type="button" class="btn" id="confirmNo">Cancel</button>
+    <button type="button" class="btn primary" id="confirmYes"></button>
+  </div></div>
+</dialog>
+
+<div class="toast" id="toast" role="alert" hidden></div>
+</body>
+</html>

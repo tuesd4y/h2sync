@@ -33,6 +33,8 @@ class OptionsIn(BaseModel):
 
 class SyncIn(BaseModel):
     remove_gone: bool | None = None
+    # The plan being confirmed; the sync is refused if the plan changed since.
+    run_id: str | None = None
 
 
 class SessionIn(BaseModel):

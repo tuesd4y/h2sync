@@ -1,4 +1,5 @@
 import logging
+import mimetypes
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +17,7 @@ from h2sync.services.players import Busy
 
 WEB_DIR = Path(__file__).parent / "web"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 log = logging.getLogger("h2sync")
 
@@ -56,6 +58,10 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.get("/api/health", tags=["health"])
     def health() -> dict:
         return {"status": "ok"}
+
+    @app.get("/api/info", tags=["health"])
+    def info() -> dict:
+        return {"version": app.version, "nas": config.devices_dir is not None}
 
     app.include_router(session.router)
     app.include_router(servers.router)

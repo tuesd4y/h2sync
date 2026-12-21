@@ -77,14 +77,17 @@ def genres(songs: list[dict], ctx: Context) -> list[dict]:
                 spellings[label_key(name)][name.strip()] += 1
         for key in song_genres(s):
             by_genre[key].append(s)
-    chosen = {label_key(g) for g in ctx.selection["genres"]}
+    chosen_as: dict[str, list[str]] = collections.defaultdict(list)
+    for g in ctx.selection["genres"]:
+        chosen_as[label_key(g)].append(g)
     return sorted(
         (
             {
                 "id": key,
                 "name": spellings[key].most_common(1)[0][0] if spellings[key] else key,
                 "albums": len({s.get("albumId") for s in group}),
-                "chosen": key in chosen,
+                "chosen": key in chosen_as,
+                "chosen_as": chosen_as.get(key, []),
                 **ctx.counts(group),
             }
             for key, group in by_genre.items()

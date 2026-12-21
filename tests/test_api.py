@@ -68,6 +68,10 @@ def wait(client: TestClient, pid: str, *phases: str, timeout: float = 10) -> dic
 def test_health_and_page(client: TestClient) -> None:
     assert client.get("/api/health").json() == {"status": "ok"}
     assert "H2Sync" in client.get("/").text
+    manifest = client.get("/manifest.webmanifest")
+    assert manifest.headers["content-type"].startswith("application/manifest+json")
+    assert manifest.json()["display"] == "standalone"
+    assert client.get("/icon-192.png").content[:4] == b"\x89PNG"
 
 
 def test_server_login_is_checked(client: TestClient, navidrome: str, monkeypatch) -> None:
@@ -192,3 +196,18 @@ def test_password(tmp_path: Path, card: Path) -> None:
     again = make_client(tmp_path, card, password_file=secret)
     again.cookies = client.cookies
     assert again.get("/api/players").status_code == 200
+
+
+def test_sync_only_the_plan_that_was_shown(signed_in: TestClient) -> None:
+    pid = player_id(signed_in)
+    signed_in.put(f"/api/players/{pid}/selection", json={"genres": ["Jazz"]})
+    shown = wait(signed_in, pid, "ready")["run_id"]
+    signed_in.put(f"/api/players/{pid}/selection", json={"genres": ["Rock"]})
+    current = wait(signed_in, pid, "ready")
+    assert current["run_id"] != shown
+    r = signed_in.post(f"/api/players/{pid}/sync", json={"run_id": shown})
+    assert r.status_code == 409
+    assert "plan changed" in r.json()["detail"]
+    r = signed_in.post(f"/api/players/{pid}/sync", json={"run_id": current["run_id"]})
+    assert r.status_code == 202
+    assert wait(signed_in, pid, "done")["last_sync"]["downloaded"] == 4
