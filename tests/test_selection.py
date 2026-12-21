@@ -1,25 +1,42 @@
 import contextlib
 import io
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-import h2sync  # noqa: E402
-from h2sync import (Run, SyncError, change_picks, load_device_settings, make_cfg, playlist_selection,  # noqa: E402
-                    save_device_settings, save_selection)
+from h2sync.services import run as h2run
+from h2sync.services.common import SyncError
+from h2sync.services.report import plan_notes
+from h2sync.services.run import Run
+from h2sync.services.selection import (
+    change_picks,
+    load_device_settings,
+    make_cfg,
+    nothing_selected,
+    playlist_selection,
+    save_device_settings,
+    save_selection,
+)
+from h2sync.services.servers import server_key
 
 SERVER = {"name": "Test", "url": "http://navidrome.test", "user": "me", "salt": "s", "token": "t"}
 
 
 def song(sid, title, album_id, album, artists, genres=(), genre_field=None, year=2000, track=1):
     """artists: [(id, name)] album artists; the first is the main one."""
-    s = {"id": sid, "title": title, "album": album, "albumId": album_id, "artist": artists[0][1],
-         "albumArtists": [{"id": i, "name": n} for i, n in artists], "year": year, "track": track,
-         "suffix": "mp3", "size": 1000 + sum(map(ord, sid)) * 7 + len(sid)}
+    s = {
+        "id": sid,
+        "title": title,
+        "album": album,
+        "albumId": album_id,
+        "artist": artists[0][1],
+        "albumArtists": [{"id": i, "name": n} for i, n in artists],
+        "year": year,
+        "track": track,
+        "suffix": "mp3",
+        "size": 1000 + sum(map(ord, sid)) * 7 + len(sid),
+    }
     if genres:
         s["genres"] = [{"name": g} for g in genres]
     if genre_field is not None:
@@ -66,9 +83,11 @@ class FakeSubsonic:
 
     def starred(self):
         by_id = {s["id"]: s for s in self.songs}
-        return {"song": [{**by_id[i], "starred": when} for i, when in self._starred.get("song", [])],
-                "album": [{"id": a} for a in self._starred.get("album", [])],
-                "artist": [{"id": a} for a in self._starred.get("artist", [])]}
+        return {
+            "song": [{**by_id[i], "starred": when} for i, when in self._starred.get("song", [])],
+            "album": [{"id": a} for a in self._starred.get("album", [])],
+            "artist": [{"id": a} for a in self._starred.get("artist", [])],
+        }
 
     def artists(self):
         if self._artists is not None:
@@ -107,8 +126,10 @@ class DeviceTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.device = Path(self.tmp.name)
-        patches = [mock.patch.object(h2sync, "link_info", return_value={}),
-                   mock.patch.object(h2sync, "measure_device_write", return_value=None)]
+        patches = [
+            mock.patch.object(h2run, "link_info", return_value={}),
+            mock.patch.object(h2run, "measure_device_write", return_value=None),
+        ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -137,8 +158,10 @@ class SelectionTest(DeviceTest):
         self.choose(artists=["ar-rh"], labels={"ar-rh": "Radiohead"})
         run, plan = self.plan(FakeSubsonic(library()))
         self.assertEqual(self.wanted(run), {"s1", "s2", "s3", "s4", "s5"})
-        self.assertEqual(plan["artists"], [{"name": "Radiohead", "albums": 3, "tracks": 5, "new": 5,
-                                            "bytes": sum(s["size"] for s in library()[:5])}])
+        self.assertEqual(
+            plan["artists"],
+            [{"name": "Radiohead", "albums": 3, "tracks": 5, "new": 5, "bytes": sum(s["size"] for s in library()[:5])}],
+        )
         self.assertEqual(plan["albums"], [])
 
     def test_album_added_to_artist_later_comes_along(self):
@@ -189,7 +212,7 @@ class SelectionTest(DeviceTest):
         self.choose(artists=["ar-gone"], genres=["Polka"], labels={"ar-gone": "Gone Band"})
         _, plan = self.plan(FakeSubsonic(library()))
         self.assertEqual(sorted(plan["lost_picks"]), ["Gone Band", "Polka"])
-        self.assertIn("2 choices are no longer on the server: Gone Band, Polka.", h2sync.plan_notes(plan))
+        self.assertIn("2 choices are no longer on the server: Gone Band, Polka.", plan_notes(plan))
 
     def test_server_without_album_artists_falls_back_to_get_artist(self):
         songs = [{k: v for k, v in s.items() if k != "albumArtists"} for s in library()]
@@ -203,14 +226,19 @@ class SelectionTest(DeviceTest):
         self.choose(albums=["al-ka"], artists=["ar-rh"], genres=["Electronic"], tracks=["s4"])
         _, plan = self.plan(FakeSubsonic(library()))
         why = {r["name"]: r["why"] for r in plan["device_albums"]}
-        self.assertEqual(why["Radiohead - Kid A (2000)"],
-                         "whole album chosen, artist chosen, genre chosen, tracks chosen")
+        self.assertEqual(
+            why["Radiohead - Kid A (2000)"], "whole album chosen, artist chosen, genre chosen, tracks chosen"
+        )
         self.assertEqual(why["Thom Yorke - Together (2000)"], "artist chosen, genre chosen")
 
     def test_old_device_settings_without_the_new_keys_load(self):
         ds = load_device_settings(self.device)
-        ds["playlists"][h2sync.server_key(SERVER)] = {"names": ["Mix"], "albums": ["al-ok"], "tracks": [],
-                                                      "labels": {"al-ok": "Radiohead - OK Computer"}}
+        ds["playlists"][server_key(SERVER)] = {
+            "names": ["Mix"],
+            "albums": ["al-ok"],
+            "tracks": [],
+            "labels": {"al-ok": "Radiohead - OK Computer"},
+        }
         save_device_settings(self.device, ds)
         sel = playlist_selection(load_device_settings(self.device), SERVER)
         self.assertEqual((sel["artists"], sel["genres"]), ([], []))
@@ -231,8 +259,11 @@ class SelectionTest(DeviceTest):
         self.assertEqual(sel["genres"], ["Trip-Hop", "Jazz"])
 
 
-STARS = {"song": [("s1", "2026-01-01T10:00:00Z"), ("s8", "2026-03-01T10:00:00Z")],
-         "album": ["al-du"], "artist": ["ar-ty"]}
+STARS = {
+    "song": [("s1", "2026-01-01T10:00:00Z"), ("s8", "2026-03-01T10:00:00Z")],
+    "album": ["al-du"],
+    "artist": ["ar-ty"],
+}
 
 
 class StarredTest(DeviceTest):
@@ -241,8 +272,7 @@ class StarredTest(DeviceTest):
         run, plan = self.plan(FakeSubsonic(library(), starred=STARS))
         # s1, s8 starred songs; Dummy starred album; Thom Yorke's albums (Together, The Bends)
         self.assertEqual(self.wanted(run), {"s1", "s8", "s6", "s7", "s5"})
-        self.assertEqual((plan["starred"]["songs"], plan["starred"]["albums"], plan["starred"]["artists"]),
-                         (2, 1, 1))
+        self.assertEqual((plan["starred"]["songs"], plan["starred"]["albums"], plan["starred"]["artists"]), (2, 1, 1))
         self.assertEqual(plan["starred"]["playlist"], "Starred")
 
     def test_starred_playlist_is_written_newest_first_and_removed_when_turned_off(self):
@@ -277,11 +307,11 @@ class StarredTest(DeviceTest):
     def test_starred_off_by_default(self):
         sel = playlist_selection(load_device_settings(self.device), SERVER)
         self.assertFalse(sel["starred"])
-        self.assertTrue(h2sync.nothing_selected(sel))
+        self.assertTrue(nothing_selected(sel))
         self.choose(starred=True)
         sel = playlist_selection(load_device_settings(self.device), SERVER)
         self.assertTrue(sel["starred"])
-        self.assertFalse(h2sync.nothing_selected(sel))
+        self.assertFalse(nothing_selected(sel))
 
 
 class PickCommandTest(unittest.TestCase):

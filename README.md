@@ -31,66 +31,43 @@ too.
   Songs the new server doesn't have stay unless you ask for them to go, and a
   sync that would remove much of the device asks first.
 
-## Portable
-
-H2Sync runs from a folder on the card or player itself, on macOS, Windows and
-Linux, with nothing installed on the computer. The folder includes a trimmed
-[python-build-standalone](https://github.com/astral-sh/python-build-standalone)
-runtime, with Tk, for each platform. The launcher unpacks it to the computer's
-temp folder, so the card can be ejected while H2Sync is open.
-
-Everything H2Sync keeps lives on the card:
+## Where things are kept
 
 | Where | What |
 |---|---|
-| `H2Sync/settings/` | servers and their logins: a Subsonic login token, not the password |
+| `$H2SYNC_HOME/settings/` (default `~/.config/h2sync`) | servers and their logins: a Subsonic login token, not the password |
 | `.h2sync/` (card root) | this device's choices, the files H2Sync manages, plays already sent |
 
 ## Using it
 
-Download `H2Sync-<version>.zip` from
-[Releases](https://github.com/fityp/h2sync/releases) and unzip it onto the card
-or player, so that you have `H2Sync/` at the card root. Then start it from that
-folder:
-
-| Platform | How to start |
-|---|---|
-| macOS | double-click `H2Sync.app` |
-| Windows (10 1803+ or 11) | double-click `Start H2Sync (Windows).cmd` |
-| Linux (x86-64 or ARM64, desktop session) | `sh "Start H2Sync (Linux).sh"` |
-
-The macOS app isn't signed. If macOS refuses to open it, right-click it and
-choose Open.
-
-From source, with Python 3.10+ and Tk:
+Needs [uv](https://docs.astral.sh/uv/). From a checkout:
 
 ```
-python3 h2sync.py            # window
-python3 h2sync.py plan       # print the plan
-python3 h2sync.py sync       # sync in the terminal (--yes to skip the prompt,
+uv run h2sync login          # add your Navidrome server (asks for the password)
+uv run h2sync plan           # print the plan
+uv run h2sync sync           # sync in the terminal (--yes to skip the prompt,
                              #   --remove-gone to drop songs the server no longer has)
-python3 h2sync.py list       # server playlists, artists and genres, and which ones sync
-python3 h2sync.py pick --artist "Portishead" --genre Jazz   # choose by name
-python3 h2sync.py unpick --genre Jazz                       # (--album, --playlist too)
-python3 h2sync.py pick --starred                            # everything starred, plus a Starred playlist
-python3 -m unittest discover tests                          # run the tests
+uv run h2sync list           # server playlists, artists and genres, and which ones sync
+uv run h2sync pick --artist "Portishead" --genre Jazz   # choose by name
+uv run h2sync unpick --genre Jazz                       # (--album, --playlist too)
+uv run h2sync pick --starred                            # everything starred, plus a Starred playlist
 ```
 
-Artist, genre and starred choices need this version. An older H2Sync ignores them and
-plans to remove the tracks only they brought; it asks first when that's a large
-part of the device.
+Options: `--home DIR`, `--device PATH`, `--server NAME`.
 
-Options: `--home DIR` (folder holding `settings/`), `--device PATH`,
-`--server NAME`.
+Artist, genre and starred choices need this version. An older H2Sync ignores
+them and plans to remove the tracks only they brought; it asks first when
+that's a large part of the device.
 
-## Building the portable folder
+## Development
 
 ```
-python3 build_portable.py                  # builds dist/H2Sync
-python3 build_portable.py --to /Volumes/H2 # also copies it onto a card
+uv sync                      # Python 3.12 and the dev tools
+uv run pytest                # tests (pytest -m e2e: against a real Navidrome)
+uv run ruff check && uv run ruff format --check
+uv run mypy
+uv run pre-commit install    # run ruff and friends before each commit
 ```
-
-Copying onto a card keeps the card's `H2Sync/settings` folder.
 
 ## License
 
