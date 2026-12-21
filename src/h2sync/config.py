@@ -31,6 +31,13 @@ class Config(BaseSettings):
     # Watch for players being plugged in (and sync the ones set to sync automatically).
     watch: bool = True
     watch_interval: float = 2.0
+    # ntfy, for notifications about automatic syncs on a phone (the ntfy app
+    # on iPhone or Android). The topic is read from a file since anyone who
+    # knows it can read the messages on ntfy.sh. A token is only needed for
+    # a self-hosted server with access control.
+    ntfy_server: str = "https://ntfy.sh"
+    ntfy_topic_file: Path | None = None
+    ntfy_token_file: Path | None = None
     # Gotify, for notifications about automatic syncs. The token is an
     # application token, read from a file so it can be a secret.
     gotify_url: str | None = None
@@ -38,7 +45,16 @@ class Config(BaseSettings):
     # Where the page is reached from a phone; notifications open it.
     public_url: str | None = None
 
-    @field_validator("devices_dir", "password_file", "gotify_url", "gotify_token_file", "public_url", mode="before")
+    @field_validator(
+        "devices_dir",
+        "password_file",
+        "ntfy_topic_file",
+        "ntfy_token_file",
+        "gotify_url",
+        "gotify_token_file",
+        "public_url",
+        mode="before",
+    )
     @classmethod
     def empty_is_unset(cls, value: object) -> object:
         """An empty environment variable (as Ansible or compose may pass) means not set."""
@@ -48,15 +64,27 @@ class Config(BaseSettings):
     def home_dir(self) -> Path:
         return self.home.expanduser()
 
+    @property
+    def ntfy_server_url(self) -> str:
+        return self.ntfy_server.strip() or "https://ntfy.sh"
+
+    def ntfy_topic(self) -> str | None:
+        return read_secret(self.ntfy_topic_file)
+
+    def ntfy_token(self) -> str | None:
+        return read_secret(self.ntfy_token_file)
+
     def gotify_token(self) -> str | None:
-        if self.gotify_token_file is None:
-            return None
-        return self.gotify_token_file.expanduser().read_text(encoding="utf-8").strip() or None
+        return read_secret(self.gotify_token_file)
 
     def password(self) -> str | None:
-        if self.password_file is None:
-            return None
-        return self.password_file.expanduser().read_text(encoding="utf-8").strip() or None
+        return read_secret(self.password_file)
+
+
+def read_secret(path: Path | None) -> str | None:
+    if path is None:
+        return None
+    return path.expanduser().read_text(encoding="utf-8").strip() or None
 
 
 @lru_cache

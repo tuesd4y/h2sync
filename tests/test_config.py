@@ -4,11 +4,22 @@ from h2sync.config import Config
 
 
 def test_empty_variables_mean_unset(monkeypatch) -> None:
-    for name in ("PASSWORD_FILE", "GOTIFY_URL", "GOTIFY_TOKEN_FILE", "PUBLIC_URL", "DEVICES_DIR"):
+    for name in (
+        "PASSWORD_FILE",
+        "NTFY_SERVER",
+        "NTFY_TOPIC_FILE",
+        "NTFY_TOKEN_FILE",
+        "GOTIFY_URL",
+        "GOTIFY_TOKEN_FILE",
+        "PUBLIC_URL",
+        "DEVICES_DIR",
+    ):
         monkeypatch.setenv(f"H2SYNC_{name}", "")
     config = Config()
     assert config.password_file is None and config.password() is None
     assert config.gotify_url is None and config.gotify_token() is None
+    assert config.ntfy_topic() is None and config.ntfy_token() is None
+    assert config.ntfy_server_url == "https://ntfy.sh"
     assert config.devices_dir is None and config.public_url is None
 
 

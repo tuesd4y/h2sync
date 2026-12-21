@@ -10,7 +10,10 @@ services:
     environment:
       # Optional: ask for a password (needed when reachable from outside your network).
       # H2SYNC_PASSWORD_FILE: /run/secrets/h2sync_password
-      # Optional: Gotify notifications about automatic syncs.
+      # Optional: phone notifications about automatic syncs through the ntfy
+      # app (iPhone, Android). The file holds a long random topic name.
+      # H2SYNC_NTFY_TOPIC_FILE: /run/secrets/ntfy_topic
+      # Or Gotify:
       # H2SYNC_GOTIFY_URL: https://gotify.example.net
       # H2SYNC_GOTIFY_TOKEN_FILE: /run/secrets/gotify_token
       # H2SYNC_PUBLIC_URL: https://h2sync.example.ts.net

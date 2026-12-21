@@ -70,6 +70,13 @@ sync would remove a lot. Open the page from your phone and add it to the home
 screen. See [deploy/README.md](deploy/README.md) and
 [compose.example.yaml](compose.example.yaml).
 
+To hear about automatic syncs on your phone for free, install the ntfy app
+(iPhone or Android), subscribe to a topic with a long random name, e.g. the
+output of `openssl rand -hex 16`, and give H2Sync that topic in a file through
+`H2SYNC_NTFY_TOPIC_FILE`. Messages go through ntfy.sh unless you set
+`H2SYNC_NTFY_SERVER`. Gotify works too (`H2SYNC_GOTIFY_URL`,
+`H2SYNC_GOTIFY_TOKEN_FILE`), but has no iPhone app.
+
 ## Development
 
 ```

@@ -6,7 +6,7 @@ import pytest
 from pytest_httpserver import HTTPServer
 
 from h2sync.services import run as h2run
-from h2sync.services.notify import Gotify
+from h2sync.services.notify import HIGH, LOW, Gotify, NoNotifier, Notifiers, Ntfy, build_notifier
 from h2sync.services.players import EJECT_DIR, Players, PlayerStore, Watcher, review_reasons
 from h2sync.services.selection import load_device_settings, save_device_settings, save_selection
 from h2sync.services.servers import Settings
@@ -204,3 +204,36 @@ def test_gotify(httpserver: HTTPServer) -> None:
 def test_gotify_failure_doesnt_raise(httpserver: HTTPServer) -> None:
     httpserver.expect_request("/message").respond_with_data("no", status=401)
     Gotify(httpserver.url_for(""), "wrong").send("F20 synced", "2 songs")
+
+
+def test_ntfy(httpserver: HTTPServer) -> None:
+    httpserver.expect_request("/", method="POST").respond_with_json({"id": "x"})
+    Ntfy(httpserver.url_for("/"), "h2sync-secret-topic", click_url="https://h2sync.example.ts.net").send(
+        "F20 needs a look", "47 songs would be removed", HIGH
+    )
+    request = httpserver.log[0][0]
+    assert "Authorization" not in request.headers
+    assert json.loads(request.data) == {
+        "topic": "h2sync-secret-topic",
+        "title": "F20 needs a look",
+        "message": "47 songs would be removed",
+        "priority": 4,
+        "click": "https://h2sync.example.ts.net",
+    }
+
+
+def test_ntfy_token_and_failure(httpserver: HTTPServer) -> None:
+    httpserver.expect_request("/").respond_with_data("no", status=403)
+    Ntfy(httpserver.url_for("/"), "topic", token="tk_abc").send("F20 synced", "2 songs", LOW)
+    request = httpserver.log[0][0]
+    assert request.headers["Authorization"] == "Bearer tk_abc"
+    assert json.loads(request.data)["priority"] == 2
+
+
+def test_build_notifier() -> None:
+    common = {"ntfy_server": "https://ntfy.sh", "ntfy_token": None, "click_url": None}
+    assert isinstance(build_notifier(ntfy_topic=None, gotify_url=None, gotify_token=None, **common), NoNotifier)
+    assert isinstance(build_notifier(ntfy_topic="t", gotify_url=None, gotify_token=None, **common), Ntfy)
+    assert isinstance(build_notifier(ntfy_topic=None, gotify_url="http://g", gotify_token="x", **common), Gotify)
+    both = build_notifier(ntfy_topic="t", gotify_url="http://g", gotify_token="x", **common)
+    assert isinstance(both, Notifiers) and len(both.notifiers) == 2

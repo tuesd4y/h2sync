@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, Request
 
 from h2sync.config import Config
-from h2sync.services.notify import Gotify, NoNotifier, Notifier
+from h2sync.services.notify import Notifier, build_notifier
 from h2sync.services.players import PLAYERS_REL, Players, PlayerStore
 from h2sync.services.servers import Settings
 
@@ -32,11 +32,13 @@ class AppState:
         home = config.home_dir
         self.config = config
         self.servers = Settings(home)
-        token = config.gotify_token()
-        self.notifier: Notifier = (
-            Gotify(config.gotify_url, token, click_url=config.public_url)
-            if config.gotify_url and token
-            else NoNotifier()
+        self.notifier: Notifier = build_notifier(
+            ntfy_server=config.ntfy_server_url,
+            ntfy_topic=config.ntfy_topic(),
+            ntfy_token=config.ntfy_token(),
+            gotify_url=config.gotify_url,
+            gotify_token=config.gotify_token(),
+            click_url=config.public_url,
         )
         self.players = Players(
             self.servers,
