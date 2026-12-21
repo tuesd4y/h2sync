@@ -253,7 +253,8 @@ def list_volumes() -> list[dict]:
         drives = os.listdrives() if hasattr(os, "listdrives") else [f"{c}:\\" for c in "DEFGHIJKLMNOPQRSTUVWXYZ"]
         for d in drives:
             # 2 = removable (card readers, players), 3 = fixed (USB disks often report this)
-            if d.upper().startswith(system) or ctypes.windll.kernel32.GetDriveTypeW(d) not in (2, 3):
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW(d)  # type: ignore[attr-defined,unused-ignore]
+            if d.upper().startswith(system) or drive_type not in (2, 3):
                 continue
             if os.path.exists(d):
                 candidates.append(Path(d))
