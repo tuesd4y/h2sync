@@ -13,11 +13,12 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
-from h2sync import (APP_NAME, Run, Settings, Subsonic, SyncError, album_artist, album_label, album_order,
-                    eject_device, fmt_bytes, fmt_duration, list_volumes, load_device_settings,
+from h2sync import (APP_NAME, Run, Settings, Subsonic, SyncError, album_artist, album_artist_ids, album_label,
+                    album_order, eject_device, fmt_bytes, fmt_duration, label_key, list_volumes,
+                    load_device_settings,
                     load_manifest, login_token, make_cfg, normalize_url, nothing_selected, plan_notes,
                     plan_worker, plural, playlist_selection, read_device_playlist, renamed_playlist,
-                    save_selection, selected, song_label, start_execution, volume_label)
+                    save_selection, selected, song_genres, song_label, start_execution, volume_label)
 
 POLL_MS = 200
 RUNNING = ["scrobbles", "organize", "transfer", "covers", "playlists", "cleanup"]
@@ -140,6 +141,14 @@ class Window:
         self.album_summary.grid(row=3, column=1, sticky="w", pady=2)
         self.b_albums = ttk.Button(setup, text="Choose…", command=self.album_dialog)
         self.b_albums.grid(row=3, column=2, sticky="w", padx=(8, 0))
+
+        self.pick_summary, self.b_pick = {}, {}
+        for row, kind in ((4, "artists"), (5, "genres")):
+            ttk.Label(setup, text=kind.title(), style="Key.TLabel").grid(row=row, column=0, sticky="w", padx=(0, 10))
+            self.pick_summary[kind] = ttk.Label(setup, text="")
+            self.pick_summary[kind].grid(row=row, column=1, sticky="w", pady=2)
+            self.b_pick[kind] = ttk.Button(setup, text="Choose…", command=lambda k=kind: self.pick_dialog(k))
+            self.b_pick[kind].grid(row=row, column=2, sticky="w", padx=(8, 0))
 
         self.notes = tk.Label(outer, justify="left", anchor="w", wraplength=800, fg=RED, font=F.strong)
         self.notes.pack(fill="x", pady=(4, 0))
@@ -333,15 +342,22 @@ class Window:
 
     def refresh_playlist_summary(self):
         if not (self.device and self.server):
-            self.playlist_summary.configure(text="—", foreground="gray")
-            self.album_summary.configure(text="—", foreground="gray")
+            for w in (self.playlist_summary, self.album_summary, *self.pick_summary.values()):
+                w.configure(text="—", foreground="gray")
             return
         try:
             sel = playlist_selection(load_device_settings(self.device), self.server)
         except SyncError as exc:
             self.playlist_summary.configure(text=str(exc), foreground=RED)
-            self.album_summary.configure(text="")
+            for w in (self.album_summary, *self.pick_summary.values()):
+                w.configure(text="")
             return
+        for kind in ("artists", "genres"):
+            names = [sel["labels"].get(x, x) for x in sel[kind]] if kind == "artists" else sel[kind]
+            text = ", ".join(sorted(names, key=str.casefold))
+            self.pick_summary[kind].configure(
+                text=(text if len(text) < 90 else f"{text[:80]}… ({len(names)})") if names else "None chosen",
+                foreground="" if names else "gray")
         parts = sel["names"] + [f"names matching “{p}”" for p in sel["patterns"]]
         if sel["inherited"] and parts:
             parts.insert(0, f"(saved for {sel['inherited']})")
@@ -624,6 +640,138 @@ class Window:
         ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="right", padx=(0, 6))
         dlg.bind("<Escape>", lambda e: dlg.destroy())
         dlg.grab_set()
+        in_thread(load)
+
+    def pick_dialog(self, kind: str):
+        """Tick artists (every album they're the album artist of, kept whole)
+        or genres (every track tagged with it). A chosen one the server
+        doesn't have is listed first, so it can be unticked."""
+        if self.phase() not in IDLE or not (self.device and self.server and self.server.get("token")):
+            return
+        device, server = self.device, self.server
+        artists = kind == "artists"
+        run = self.run
+        library = run.library if run and run.library is not None else None
+        on_device = set(run.plan_data["layout"]) if run and run.plan_data else set()
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title(f"{kind.title()} for {volume_label(device)}")
+        dlg.transient(self.root)
+        dlg.geometry("640x620")
+        frm = ttk.Frame(dlg, padding=16)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, wraplength=600, justify="left",
+                  text=(f"Artists from {server['name']} to keep on {volume_label(device)}: every album they're "
+                        "the album artist of, whole, including albums added later." if artists else
+                        f"Genres from {server['name']} to keep on {volume_label(device)}: every track tagged "
+                        "with the genre, including tracks tagged later.")
+                       + " Click a row to tick or untick it.").pack(anchor="w")
+        bar = ttk.Frame(frm)
+        bar.pack(fill="x", pady=(8, 4))
+        ttk.Label(bar, text="Search").pack(side="left")
+        query = ttk.Entry(bar)
+        query.pack(side="left", fill="x", expand=True, padx=(6, 10))
+        only_chosen = tk.BooleanVar(value=False)
+        ttk.Checkbutton(bar, text="Only chosen", variable=only_chosen,
+                        command=lambda: redraw()).pack(side="left")
+        cols = (("on", "", 36, "center", False), ("name", kind.title()[:-1], 280, "w", True),
+                ("count", "Albums" if artists else "Songs", 70, "e", False),
+                ("size", "Size", 80, "e", False), ("card", "On the device", 110, "e", False))
+        tree = ttk.Treeview(frm, columns=[c[0] for c in cols], show="headings", height=16)
+        for col, text, width, anchor, stretch in cols:
+            tree.heading(col, text=text, anchor=anchor if col != "name" else "w")
+            tree.column(col, width=width, anchor=anchor, stretch=stretch)
+        tree.tag_configure("gone", foreground=AMBER)
+        tree.pack(fill="both", expand=True, pady=(4, 8))
+        status = ttk.Label(frm, text=f"Loading {kind}…", style="Detail.TLabel", wraplength=600, justify="left")
+        status.pack(anchor="w")
+        btns = ttk.Frame(frm)
+        btns.pack(fill="x", pady=(8, 0))
+
+        sel = playlist_selection(load_device_settings(device), server)
+        found = run.plan_data["repicked"] if run and run.plan_data else {}
+        if artists:
+            ticked = {found.get(a, a) for a in sel["artists"]}
+        else:
+            ticked = {label_key(g) for g in sel["genres"]}
+        rows: dict[str, dict] = {}  # key -> name, count, songs (ids), gone
+
+        def key_of(item) -> str:
+            return item["id"] if artists else label_key(item["value"])
+
+        def redraw():
+            tree.delete(*tree.get_children())
+            q = search_key(query.get())
+            shown = [(k, r) for k, r in rows.items()
+                     if (not q or q in search_key(r["name"])) and (k in ticked or not only_chosen.get())]
+            shown.sort(key=lambda kr: (not kr[1]["gone"], kr[1]["name"].casefold()))
+            for k, r in shown[:2000]:
+                songs = r["songs"]
+                size = fmt_bytes(sum(int(s.get("size") or 0) for s in songs)) if songs is not None else ""
+                card = f"{sum(1 for s in songs if s['id'] in on_device)} / {len(songs)}" if songs and on_device else ""
+                tree.insert("", "end", iid=k, tags=("gone",) if r["gone"] else (),
+                            values=("☑" if k in ticked else "☐", r["name"], r["count"], size,
+                                    "not on the server" if r["gone"] else card))
+            chosen = [r["name"] for k, r in rows.items() if k in ticked]
+            more = f" · showing {len(shown[:2000])} of {len(rows)}" if len(shown) != len(rows) else ""
+            status.configure(text=f"{len(chosen)} chosen{more}", foreground="gray")
+
+        def toggle(event):
+            iid = tree.identify_row(event.y)
+            if not iid or tree.identify_region(event.x, event.y) == "heading":
+                return
+            ticked.symmetric_difference_update({iid})
+            tree.set(iid, "on", "☑" if iid in ticked else "☐")
+            status.configure(text=f"{len(ticked & rows.keys())} chosen", foreground="gray")
+
+        def loaded(items, err):
+            if err:
+                status.configure(text=err, foreground=RED)
+                return
+            by_key: dict[str, list[dict]] = {}
+            if library is not None:
+                for s_ in library:
+                    keys = ([a for a, _ in album_artist_ids(s_)] if artists else song_genres(s_))
+                    for k in keys:
+                        by_key.setdefault(k, []).append(s_)
+            for it in items:
+                k = key_of(it)
+                rows[k] = {"name": it.get("name") if artists else it["value"],
+                           "count": it.get("albumCount" if artists else "songCount", ""),
+                           "songs": by_key.get(k, []) if library is not None else None, "gone": False}
+            names = dict(sel["labels"]) if artists else {label_key(g): g for g in sel["genres"]}
+            for k in ticked - rows.keys():
+                rows[k] = {"name": names.get(k, k), "count": "", "songs": None, "gone": True}
+            redraw()
+
+        def load():
+            try:
+                api = Subsonic(server)
+                items, err = (api.artists() if artists else api.genres()), None
+            except SyncError as exc:
+                items, err = [], str(exc)
+            self.root.after(0, loaded, items, err)
+
+        def save():
+            keep = [k for k in rows if k in ticked]
+            try:
+                if artists:
+                    save_selection(device, server, artists=keep, labels={k: rows[k]["name"] for k in keep})
+                else:
+                    save_selection(device, server, genres=[rows[k]["name"] for k in keep])
+            except OSError as exc:
+                messagebox.showerror("Couldn't save", str(exc), parent=dlg)
+                return
+            dlg.destroy()
+            self.restart()
+
+        tree.bind("<Button-1>", toggle)
+        query.bind("<KeyRelease>", lambda e: redraw())
+        ttk.Button(btns, text="Save", command=save, default="active").pack(side="right")
+        ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="right", padx=(0, 6))
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+        dlg.grab_set()
+        query.focus_set()
         in_thread(load)
 
     def album_dialog(self):
@@ -1028,15 +1176,16 @@ class Window:
             self.root.title(base_title)
 
         busy = ph not in IDLE
-        for w in (self.b_browse, self.b_edit_server, self.b_add_server, self.b_playlists, self.b_albums):
+        pickers = (self.b_playlists, self.b_albums, *self.b_pick.values())
+        for w in (self.b_browse, self.b_edit_server, self.b_add_server, *pickers):
             w.state(["disabled"] if busy else ["!disabled"])
         for box in (self.device_box, self.server_box):
             box.state(["disabled"] if busy else ["!disabled", "readonly"])
         if not self.server:
             self.b_edit_server.state(["disabled"])
         if not (self.device and self.server and self.server.get("token")):
-            self.b_playlists.state(["disabled"])
-            self.b_albums.state(["disabled"])
+            for w in pickers:
+                w.state(["disabled"])
 
         name = self.device_name()
         notes = []
@@ -1053,7 +1202,8 @@ class Window:
         info = []
         if ph == "ready" and p:
             if nothing_selected(p["selection"]):
-                info.append("Nothing chosen for this device yet: press Choose… next to Playlists or Albums.")
+                info.append("Nothing chosen for this device yet: press Choose… next to Playlists, Albums, "
+                            "Artists or Genres.")
             info += plan_notes(p)
             if not p["rockbox"]:
                 info.append(f"{name} has no .rockbox folder, so there are no plays to send.")

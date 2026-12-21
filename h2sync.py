@@ -13,9 +13,10 @@ A sync run, in order:
    Files you copied yourself become "keep" files: never deleted by H2Sync.
    Files that match nothing on the server are left where they are.
 3. Transfer. Songs in the chosen playlists, the chosen albums (every track,
-   including ones added to the album later) and the single chosen tracks that
-   are not on the device are downloaded (original files) into the standard
-   layout.
+   including ones added to the album later), the chosen artists (every album
+   they're an album artist of, whole), the chosen genres (every track tagged
+   with one) and the single chosen tracks that are not on the device are
+   downloaded (original files) into the standard layout.
 4. Covers, playlists (/Playlists/<name>.m3u8) and cleanup: synced files that
    nothing chosen uses any more are deleted, as are byte-identical
    duplicates of songs already in the layout.
@@ -23,8 +24,8 @@ A sync run, in order:
 When the server changes (a new address, another server, or a rescan that
 gives songs new ids), the device is reconciled instead of re-synced: synced
 files are matched to the new songs by size and type, choices saved for the
-last server carry over, chosen albums and tracks are found again by name, and
-a chosen playlist the server doesn't have keeps its songs and file on the
+last server carry over, chosen albums, tracks and artists are found again by
+name, and a chosen playlist the server doesn't have keeps its songs and file on the
 device until it's unticked (with its likely new name suggested). Synced songs
 the server doesn't have at all are kept unless removal is asked for
 (--remove-gone, or the box in the window), and a sync that would remove much
@@ -41,7 +42,9 @@ Usage:
   h2sync.py [ui]                  window: pick device and server, plan, sync
   h2sync.py sync [--yes] [--remove-gone]   same run in the terminal
   h2sync.py plan                  print the plan and exit
-  h2sync.py list                  server playlists and albums, and which ones sync
+  h2sync.py list                  server playlists, artists, genres and albums, and which ones sync
+  h2sync.py pick|unpick [--artist NAME] [--genre NAME] [--album "ARTIST - ALBUM"] [--playlist NAME]
+                                  choose what the device keeps (each option can repeat)
 Options: --home DIR, --device PATH, --server NAME
 """
 
@@ -49,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import difflib
 import fnmatch
 import getpass
 import hashlib
@@ -109,7 +113,8 @@ DEVICE_DEFAULTS = {
     "min_play_fraction": 0.5,
     "min_play_seconds": 240,
     # server key -> {"names": [...], "patterns": [...], "albums": [album ids], "tracks": [song ids],
-    #                "labels": {album or song id: "Artist - Album" / "Artist - Title"}}
+    #                "artists": [artist ids], "genres": [genre names],
+    #                "labels": {album, song or artist id: "Artist - Album" / "Artist - Title" / "Artist"}}
     "playlists": {},
     "last_server": None,  # server key whose choices were saved last
 }
@@ -210,19 +215,21 @@ def server_key(server: dict) -> str:
 
 
 def load_device_settings(device: Path) -> dict:
-    return {**DEVICE_DEFAULTS, **read_json(device / DEVICE_SETTINGS_REL, {})}
+    return {**json.loads(json.dumps(DEVICE_DEFAULTS)), **read_json(device / DEVICE_SETTINGS_REL, {})}
 
 
 def save_device_settings(device: Path, data: dict) -> None:
     write_json(device / DEVICE_SETTINGS_REL, data)
 
 
-SELECTION_KEYS = ("names", "patterns", "albums", "tracks")
+SELECTION_KEYS = ("names", "patterns", "albums", "tracks", "artists", "genres")
+LABELLED_KEYS = ("albums", "tracks", "artists")
 
 
 def playlist_selection(device_settings: dict, server: dict) -> dict:
     """What this device keeps from this server: playlists by name or name
-    pattern, whole albums by id, and single tracks by song id.
+    pattern, whole albums by id, single tracks by song id, every album of an
+    artist by artist id, and every track of a genre by genre name.
 
     A server the device has no choices for yet (a new address, or a new
     server) starts from the choices saved last, marked with "inherited", so
@@ -247,13 +254,25 @@ def save_selection(device: Path, server: dict, labels: dict | None = None, **cha
     the server gives them new ids."""
     ds = load_device_settings(device)
     sel = playlist_selection(ds, server)
-    sel.update({k: sorted(set(v)) if k != "patterns" else list(v) for k, v in changes.items()})
-    keep = set(sel["albums"]) | set(sel["tracks"])
+    for k, v in changes.items():
+        sel[k] = list(v) if k == "patterns" else unique_genres(v) if k == "genres" else sorted(set(v))
+    keep = {i for k in LABELLED_KEYS for i in sel[k]}
     sel["labels"] = {k: v for k, v in {**sel["labels"], **(labels or {})}.items() if k in keep}
     sel.pop("inherited", None)
     ds["playlists"][server_key(server)] = sel
     ds["last_server"] = server_key(server)
     save_device_settings(device, ds)
+
+
+def unique_genres(names) -> list[str]:
+    """Genre names in the order given, without repeats in another spelling."""
+    seen, out = set(), []
+    for name in names:
+        name = " ".join(str(name).split())
+        if name and label_key(name) not in seen:
+            seen.add(label_key(name))
+            out.append(name)
+    return out
 
 
 def nothing_selected(selection: dict) -> bool:
@@ -362,6 +381,17 @@ class Subsonic:
     def playlist_songs(self, playlist_id: str) -> list[dict]:
         return self.call("getPlaylist", [("id", playlist_id)]).get("playlist", {}).get("entry", [])
 
+    def artists(self) -> list[dict]:
+        indexes = self.call("getArtists").get("artists", {}).get("index", [])
+        return [a for idx in indexes for a in idx.get("artist", [])]
+
+    def artist_album_ids(self, artist_id: str) -> list[str]:
+        albums = self.call("getArtist", [("id", artist_id)]).get("artist", {}).get("album", [])
+        return [a["id"] for a in albums]
+
+    def genres(self) -> list[dict]:
+        return self.call("getGenres").get("genres", {}).get("genre", [])
+
     def all_songs(self) -> list[dict]:
         songs, offset = [], 0
         while True:
@@ -451,6 +481,21 @@ def album_artist(song: dict) -> str:
     names = song.get("albumArtists") or []
     main = names[0].get("name") if names else None
     return main or song.get("displayAlbumArtist") or song.get("albumArtist") or song.get("artist") or ""
+
+
+def album_artist_ids(song: dict) -> list[tuple[str, str]]:
+    """(id, name) of every album artist of the song's album, from OpenSubsonic
+    albumArtists. Empty when the server doesn't send them."""
+    return [(a["id"], a.get("name") or "") for a in song.get("albumArtists") or [] if a.get("id")]
+
+
+def song_genres(song: dict) -> set[str]:
+    """The song's genres, folded for matching: OpenSubsonic genres when the
+    server sends them, else the single genre tag split on ';'."""
+    names = [g.get("name") or "" for g in song.get("genres") or []]
+    if not names:
+        names = (song.get("genre") or "").split(";")
+    return {label_key(n) for n in names if n.strip()}
 
 
 def album_dir(cfg: dict, song: dict) -> str:
@@ -995,15 +1040,62 @@ class Run:
         track_hits = {t: refind(t, by_id.keys(), by_song_label) for t in sel["tracks"]}
         whole = {a for a in album_hits.values() if a}
         track_picks = {t for t in track_hits.values() if t}
-        lost_picks = [sel.get("labels", {}).get(k, k) for k, v in (album_hits | track_hits).items() if not v]
+
+        # An artist brings every album it is an album artist of, kept whole,
+        # so albums added later come along too.
+        artist_albums: dict[str, set[str]] = collections.defaultdict(set)
+        artist_names: dict[str, str] = {}
+        for s_ in library:
+            for aid, name in album_artist_ids(s_):
+                if s_.get("albumId"):
+                    artist_albums[aid].add(s_["albumId"])
+                artist_names.setdefault(aid, name)
+        no_album_artists = bool(sel["artists"]) and not artist_names
+        if no_album_artists:
+            self.update(step="Reading artists")
+            artist_names = {a["id"]: a.get("name") or "" for a in self.api.artists()}
+        by_artist_label = collections.defaultdict(set)
+        for aid, name in artist_names.items():
+            by_artist_label[label_key(name)].add(aid)
+        artist_hits = {a: refind(a, artist_names.keys(), by_artist_label) for a in sel["artists"]}
+        found_artists = sorted({a for a in artist_hits.values() if a}, key=lambda a: artist_names[a].casefold())
+        if no_album_artists:
+            for aid in found_artists:
+                artist_albums[aid] = set(self.api.artist_album_ids(aid))
+        artist_whole = {alb for aid in found_artists for alb in artist_albums[aid]}
+
+        # A genre brings every track tagged with it, not whole albums.
+        chosen_genres = {label_key(g): g for g in sel["genres"]}
+        genre_ids: dict[str, list[str]] = {g: [] for g in chosen_genres}
+        for s_ in library:
+            for g in song_genres(s_) & chosen_genres.keys():
+                genre_ids[g].append(s_["id"])
+        genre_songs = {sid for ids in genre_ids.values() for sid in ids}
+
+        lost_picks = [sel.get("labels", {}).get(k, k) for k, v in (album_hits | track_hits | artist_hits).items()
+                      if not v]
+        lost_picks += [chosen_genres[g] for g, ids in genre_ids.items() if not ids]
         missing_picks = len(lost_picks)
         # The names of the picks as this server has them, saved with the
         # selection so a later server change can find them again.
-        pick_labels = {a: album_names[a] for a in whole} | {t: song_label(by_id[t]) for t in track_picks}
-        picked = [s_ for s_ in library if s_.get("albumId") in whole]
-        picked += [by_id[t] for t in sorted(track_picks) if by_id[t].get("albumId") not in whole]
-        for song in picked:
-            wanted.setdefault(song["id"], song)
+        pick_labels = ({a: album_names[a] for a in whole} | {t: song_label(by_id[t]) for t in track_picks}
+                       | {a: artist_names[a] for a in found_artists})
+
+        # Why each chosen song is wanted; one song can have several reasons.
+        pick_why: dict[str, set[str]] = collections.defaultdict(set)
+        for s_ in library:
+            album = s_.get("albumId")
+            if album in whole:
+                pick_why[s_["id"]].add("whole album chosen")
+            if album in artist_whole:
+                pick_why[s_["id"]].add("artist chosen")
+            if s_["id"] in genre_songs:
+                pick_why[s_["id"]].add("genre chosen")
+        for t in sorted(track_picks):
+            pick_why[t].add("tracks chosen")
+        for sid in pick_why:
+            wanted.setdefault(sid, by_id[sid])
+        picked = [by_id[sid] for sid, why in pick_why.items() if why & {"whole album chosen", "tracks chosen"}]
 
         # A chosen playlist the server doesn't have (renamed, or another
         # server) keeps its songs and its file on the device until it's unticked.
@@ -1072,6 +1164,15 @@ class Run:
             "new": sum(1 for s in songs if s["id"] not in layout),
         } for songs in by_album.values()), key=lambda a: a["name"].lower())
 
+        def pick_summary(name: str, ids) -> dict:
+            songs = [by_id[i] for i in ids]
+            return {"name": name, "albums": len({s.get("albumId") for s in songs}), "tracks": len(songs),
+                    "new": sum(1 for s in songs if s["id"] not in layout),
+                    "bytes": sum(int(s.get("size") or 0) for s in songs)}
+        artists = [pick_summary(artist_names[a], [s["id"] for s in library if s.get("albumId") in artist_albums[a]])
+                   for a in found_artists]
+        genres = [pick_summary(name, genre_ids[g]) for g, name in chosen_genres.items()]
+
         # Plays from the playback log. Paths may be from before this run's
         # moves, so every old and new path maps to its song.
         log_files, entries = parse_playback_logs(device)
@@ -1102,7 +1203,7 @@ class Run:
                               "label": song_label(by_id.get(sid, {"id": sid}))})
 
         device_albums = self._device_albums(library, by_id, wanted, layout, downloads, deletions,
-                                            playlist_tracks, picked, whole, unmatched_files)
+                                            playlist_tracks, pick_why, unmatched_files)
 
         download_bytes = sum(d["size"] for d in downloads)
         freed = sum(d["size"] for d in deletions) + sum(d["size"] for d in duplicates)
@@ -1124,6 +1225,8 @@ class Run:
             "selection": cfg["selection"],
             "playlists": playlists,
             "albums": albums,
+            "artists": artists,
+            "genres": genres,
             "device_albums": device_albums,
             "missing_picks": missing_picks,
             "lost_picks": lost_picks,
@@ -1170,7 +1273,7 @@ class Run:
         return plan
 
     def _device_albums(self, library, by_id, wanted, layout, downloads, deletions,
-                       playlist_tracks, picked, whole, unmatched_files) -> list[dict]:
+                       playlist_tracks, pick_why, unmatched_files) -> list[dict]:
         """Every album on the device, now and after this sync, and why it is there.
         Files the server doesn't have are grouped by their folder.
 
@@ -1191,7 +1294,6 @@ class Run:
         coming = {d["id"] for d in downloads}
         going = {d["id"] for d in deletions}
         in_playlists = {sid for ids in playlist_tracks.values() for sid in ids}
-        picked_ids = {s["id"] for s in picked}
         groups: dict[str, dict] = {}
         for sid in set(layout) | coming:
             song = by_id.get(sid) or wanted.get(sid)
@@ -1207,9 +1309,9 @@ class Run:
                 g["after"] += 1
             if sid in in_playlists:
                 g["why"].add("playlists")
-            if sid in picked_ids:
-                g["why"].add("whole album chosen" if song.get("albumId") in whole else "tracks chosen")
-        order = ["whole album chosen", "tracks chosen", "playlists", "your own files"]
+            g["why"] |= pick_why.get(sid, set())
+        order = ["whole album chosen", "artist chosen", "genre chosen", "tracks chosen", "playlists",
+                 "your own files"]
         rows = []
         for key, g in groups.items():
             rows.append({"name": name_of(g["song"]), "on": g["on"], "after": g["after"],
@@ -1281,7 +1383,8 @@ class Run:
             save_selection(self.device, {"user": self.cfg["user"], "url": self.cfg["server"]},
                            labels={**{ids.get(k, k): v for k, v in sel.get("labels", {}).items()}, **labels},
                            albums=[ids.get(a, a) for a in sel["albums"]],
-                           tracks=[ids.get(t, t) for t in sel["tracks"]])
+                           tracks=[ids.get(t, t) for t in sel["tracks"]],
+                           artists=[ids.get(a, a) for a in sel["artists"]])
         for sid, rel in p["adopt"].items():
             manifest["songs"][sid] = {**p["layout"][sid], "path": rel}
             manifest["history"][rel] = sid
@@ -1594,15 +1697,15 @@ def plan_notes(plan: dict) -> list[str]:
         hint = f" It looks like “{m['suggestion']}” now." if m["suggestion"] else ""
         notes.append(f"Chosen playlist “{m['name']}” isn't on the server: {where}.{hint}")
     if plan["repicked"]:
-        notes.append(f"{plural(plan['repicked'], 'chosen album or track', 'chosen albums or tracks')} "
-                     "got new ids on the server and "
+        notes.append(f"{plural(plan['repicked'], 'chosen album, track or artist', 'chosen albums, tracks or artists')}"
+                     " got new ids on the server and "
                      "{} found again.".format("was" if plan["repicked"] == 1 else "were"))
     if plan["missing_picks"]:
         lost = plan.get("lost_picks") or []
         named = [n for n in lost if not re.fullmatch(r"[\w:.-]{16,}", n)]
         which = f": {', '.join(named[:5])}{'…' if len(named) > 5 else ''}" if named else ""
         notes.append("{} no longer on the server{}.".format(
-            plural(plan["missing_picks"], "chosen album or track is", "chosen albums or tracks are"), which))
+            plural(plan["missing_picks"], "choice is", "choices are"), which))
     return notes
 
 
@@ -1624,7 +1727,8 @@ def print_plan(state: dict) -> None:
     if plan["moves"]:
         rows.append(("Organize", f"{plan['moves']} files move into /Music/<Album Artist>/<Album> (<Year>)/"))
     whole = sum(1 for a in plan["albums"] if a["whole"])
-    rows.append(("Chosen", f"{len(plan['playlists'])} playlists · {whole} albums · "
+    rows.append(("Chosen", f"{len(plan['playlists'])} playlists · {plural(len(plan['artists']), 'artist')} · "
+                 f"{plural(len(plan['genres']), 'genre')} · {whole} albums · "
                  f"{sum(a['tracks'] for a in plan['albums'] if not a['whole'])} single tracks · "
                  f"{plan['tracks_total']} tracks in all · {plan['on_device']} already on the device"))
     for note in plan_notes(plan):
@@ -1736,15 +1840,71 @@ def acquire_lock():
     return fh
 
 
+PICK_KINDS = ("artist", "genre", "album", "playlist")
+PICK_KEYS = {"artist": "artists", "genre": "genres", "album": "albums", "playlist": "names"}
+
+
+def find_named(query: str, candidates: dict[str, str], kind: str) -> str:
+    """The one candidate key whose name matches query, ignoring case, spaces,
+    dashes and quotes. Fails with the closest names when there's none or several."""
+    key = label_key(query)
+    hits = [k for k, name in candidates.items() if label_key(name) == key]
+    if len(hits) == 1:
+        return hits[0]
+    if hits:
+        raise SyncError(f"several {kind}s are called “{query}”: pick one by its exact name in the window")
+    close = difflib.get_close_matches(query, sorted(set(candidates.values())), n=5, cutoff=0.6)
+    hint = f" Did you mean: {', '.join(f'“{c}”' for c in close)}?" if close else ""
+    raise SyncError(f"no {kind} called “{query}” on the server.{hint}")
+
+
+def change_picks(device: Path, server: dict, api: Subsonic, wanted: dict[str, list[str]], add: bool) -> int:
+    """Adds (pick) or removes (unpick) choices given by name. Unpicking looks
+    at what's chosen first, so a choice the server no longer has can go too."""
+    sel = playlist_selection(load_device_settings(device), server)
+    labels = sel["labels"]
+    changes = {PICK_KEYS[k]: list(sel[PICK_KEYS[k]]) for k in wanted}
+    new_labels: dict[str, str] = {}
+    for kind, names in wanted.items():
+        key = PICK_KEYS[kind]
+        if add:
+            if kind == "artist":
+                candidates = {a["id"]: a.get("name") or "" for a in api.artists()}
+            elif kind == "genre":
+                candidates = {g["value"]: g["value"] for g in api.genres()}
+            elif kind == "album":
+                candidates = {s["albumId"]: album_label(s) for s in api.all_songs() if s.get("albumId")}
+            else:
+                candidates = {p["name"]: p["name"] for p in api.playlists()}
+        else:
+            candidates = {i: labels.get(i, i) for i in sel[key]}
+        for name in names:
+            hit = find_named(name, candidates, kind)
+            if add:
+                changes[key].append(hit)
+                if key in LABELLED_KEYS:
+                    new_labels[hit] = candidates[hit]
+            elif hit in changes[key]:
+                changes[key].remove(hit)
+            print(f"{'+' if add else '-'} {kind} {candidates[hit]}")
+    save_selection(device, server, labels=new_labels, **changes)
+    print(f"Saved for {device}. Run 'plan' to see what changes on the device.")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", nargs="?", default="ui", choices=["ui", "sync", "plan", "list"])
+    parser.add_argument("command", nargs="?", default="ui",
+                        choices=["ui", "sync", "plan", "list", "pick", "unpick"])
     parser.add_argument("--home", help="the portable H2Sync folder (settings live in <home>/settings)")
     parser.add_argument("--device", help="device or folder to sync")
     parser.add_argument("--server", help="server name from settings")
     parser.add_argument("--yes", action="store_true", help="sync: start without asking")
     parser.add_argument("--remove-gone", action="store_true",
                         help="sync: also remove synced songs the server no longer has")
+    for kind in PICK_KINDS:
+        parser.add_argument(f"--{kind}", action="append", default=[], metavar="NAME",
+                            help=f"pick/unpick: a{'n' * (kind[0] in 'aeiou')} {kind} by name")
     args = parser.parse_args()
 
     if sys.stdout is None:  # pythonw on Windows: keep a log for troubleshooting
@@ -1769,11 +1929,34 @@ def main() -> int:
             settings.put_server(server)
         api = Subsonic(server)
         device = default_device(settings, args.device)
+        if args.command in ("pick", "unpick"):
+            if not device:
+                raise SyncError("no device: pass --device")
+            wanted = {k: getattr(args, k) for k in PICK_KINDS if getattr(args, k)}
+            if not wanted:
+                raise SyncError(f"{args.command}: name at least one --artist, --genre, --album or --playlist")
+            return change_picks(device, server, api, wanted, add=args.command == "pick")
         if args.command == "list":
             sel = (playlist_selection(load_device_settings(device), server) if device
                    else {k: [] for k in SELECTION_KEYS})
             for p in sorted(api.playlists(), key=lambda p: p["name"].lower()):
                 print(f"{'*' if selected(p['name'], sel) else ' '} {p['name']}  ({p.get('songCount', 0)} songs)")
+            chosen_artists = set(sel["artists"])
+            if chosen_artists:
+                server_artists = api.artists()
+                print("\nArtists:")
+                for a in sorted(server_artists, key=lambda a: (a.get("name") or "").casefold()):
+                    if a["id"] in chosen_artists:
+                        print(f"* {a.get('name')}  ({plural(a.get('albumCount', 0), 'album')})")
+                for a in sorted(chosen_artists - {a["id"] for a in server_artists}):
+                    print(f"* {sel.get('labels', {}).get(a, a)}  (not on the server)")
+            if sel["genres"]:
+                counts = {label_key(g["value"]): g for g in api.genres()}
+                print("\nGenres:")
+                for name in sel["genres"]:
+                    g = counts.get(label_key(name))
+                    print(f"* {name}  ({plural(g.get('songCount', 0), 'song')})" if g
+                          else f"* {name}  (not on the server)")
             if sel["albums"] or sel["tracks"]:
                 songs = api.all_songs()
                 whole, tracks = set(sel["albums"]), set(sel["tracks"])
