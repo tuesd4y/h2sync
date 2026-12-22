@@ -329,7 +329,14 @@ def serve(args: argparse.Namespace) -> int:
     if args.open:
         threading.Timer(1.0, webbrowser.open, (url,)).start()
     print(f"H2Sync is at {url}")
-    uvicorn.run(create_app(config), host=config.host, port=config.port, log_level=config.log_level.lower())
+    uvicorn.run(
+        create_app(config),
+        host=config.host,
+        port=config.port,
+        log_level=config.log_level.lower(),
+        # Open pages keep a live-updates stream open; don't wait for them on Ctrl+C.
+        timeout_graceful_shutdown=2,
+    )
     return 0
 
 
