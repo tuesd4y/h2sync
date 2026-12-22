@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import mimetypes
 from collections.abc import AsyncIterator
@@ -6,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
@@ -22,6 +23,16 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
 log = logging.getLogger("h2sync")
+
+
+def index_page() -> str:
+    """The page, with each script and stylesheet address carrying a hash of its
+    content: a browser can't pair a new page with an old copy it saved."""
+    html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+    for name in ("app.css", "app.js"):
+        digest = hashlib.sha256((WEB_DIR / name).read_bytes()).hexdigest()[:12]
+        html = html.replace(f'"{name}"', f'"{name}?v={digest}"')
+    return html
 
 
 def same_site(request: Request, allowed: list[str]) -> bool:
@@ -87,5 +98,11 @@ def create_app(config: Config | None = None) -> FastAPI:
     app.include_router(servers.router)
     app.include_router(players.router)
     if WEB_DIR.is_dir():
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+        def index() -> HTMLResponse:
+            return HTMLResponse(index_page())
+
         app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

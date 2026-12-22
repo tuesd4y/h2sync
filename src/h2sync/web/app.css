@@ -145,7 +145,8 @@ button, input, select { font: inherit; color: inherit; }
 .section { border-top: 1px solid var(--rule); padding-top: 18px; margin-top: 22px; }
 .section h3 { font-size: 15px; margin: 0 0 10px; font-weight: 650; }
 .opt { display: grid; grid-template-columns: 20px 1fr; gap: 4px 6px; margin: 0 0 12px; max-width: 70ch; cursor: pointer; }
-.opt input { margin: 2px 0 0; accent-color: var(--accent); }
+.opt input { align-self: start; margin: 2px 0 0; accent-color: var(--accent); }
+#check { white-space: nowrap; }
 .opt span small { display: block; color: var(--muted); }
 .subopts { margin: 0 0 14px 26px; max-width: calc(70ch - 26px); }
 .subopt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 8px 0; }

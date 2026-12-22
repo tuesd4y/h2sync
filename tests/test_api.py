@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from pathlib import Path
 
@@ -68,7 +69,12 @@ def wait(client: TestClient, pid: str, *phases: str, timeout: float = 10) -> dic
 def test_health_and_page(client: TestClient) -> None:
     assert client.get("/api/health").json() == {"status": "ok"}
     assert "H2Sync" in client.get("/").text
-    assert client.get("/app.css").headers["cache-control"] == "no-cache"
+    page = client.get("/")
+    assert page.headers["cache-control"] == "no-cache"
+    assets = re.findall(r'"(app\.(?:css|js)\?v=\w{12})"', page.text)
+    assert len(assets) == 2
+    for asset in assets:
+        assert client.get(f"/{asset}").headers["cache-control"] == "no-cache"
     manifest = client.get("/manifest.webmanifest")
     assert manifest.headers["content-type"].startswith("application/manifest+json")
     assert manifest.json()["display"] == "standalone"
