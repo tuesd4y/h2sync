@@ -382,17 +382,22 @@ class Run:
             )
 
         # A synced song in another format than the settings ask for (converting
-        # turned on or off, another bitrate) is copied again and the old file
-        # removed once the new one is in place.
+        # turned on or off, another bitrate) stays as it is, or with
+        # convert_existing is copied again and the old file removed once the
+        # new one is in place.
         downloads: list[dict[str, Any]] = []
         moving = {m["id"]: m for m in moves}
         replaced: dict[str, int] = {}
+        other_format = 0
         for sid, song in wanted.items():
             fmt = target_format(song, cfg)
             replaces = None
             if sid in layout:
                 have = layout[sid]
                 if have["origin"] != "sync" or sid not in by_id or have.get("format") == fmt:
+                    continue
+                other_format += 1
+                if not cfg["convert_existing"]:
                     continue
                 move = moving.pop(sid, None)
                 replaces = move["from"] if move else have["path"]
@@ -415,6 +420,7 @@ class Run:
                 item["replaces"] = replaces
             downloads.append(item)
         moves = [m for m in moves if m["id"] in moving]
+        staying_sizes = {sid: e["size"] for sid, e in layout.items() if sid not in replaced}
 
         deletions: list[dict[str, Any]] = [
             {"id": sid, "path": e["path"], "size": e["size"], "label": song_label(by_id[sid])}
@@ -482,7 +488,7 @@ class Run:
                 "albums": len({s.get("albumId") for s in songs}),
                 "tracks": len(songs),
                 "new": sum(1 for s in songs if s["id"] not in layout),
-                "bytes": sum(planned_size(s, target_format(s, cfg)) for s in songs),
+                "bytes": sum(staying_sizes.get(s["id"]) or planned_size(s, target_format(s, cfg)) for s in songs),
             }
 
         artists = [
@@ -571,6 +577,7 @@ class Run:
             "pick_why": {sid: sorted(why) for sid, why in pick_why.items()},
             "listed_tracks": listed_tracks,
             "convert": {"convert": cfg.get("convert"), "convert_bitrate": cfg.get("convert_bitrate")},
+            "staying_sizes": staying_sizes,
         }
         synced = sum(1 for e in layout.values() if e["origin"] == "sync")
         plan = {
@@ -614,6 +621,7 @@ class Run:
                 "kbps": kbps(fmt) if (fmt := target_format({"suffix": "flac"}, cfg)) else None,
                 "songs": sum(1 for d in downloads if "format" in d),
                 "replacing": len(replaced),
+                "other_format": other_format,
             },
             "estimate_s": estimate,
             "moves": len(moves),

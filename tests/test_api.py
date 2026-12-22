@@ -68,6 +68,7 @@ def wait(client: TestClient, pid: str, *phases: str, timeout: float = 10) -> dic
 def test_health_and_page(client: TestClient) -> None:
     assert client.get("/api/health").json() == {"status": "ok"}
     assert "H2Sync" in client.get("/").text
+    assert client.get("/app.css").headers["cache-control"] == "no-cache"
     manifest = client.get("/manifest.webmanifest")
     assert manifest.headers["content-type"].startswith("application/manifest+json")
     assert manifest.json()["display"] == "standalone"

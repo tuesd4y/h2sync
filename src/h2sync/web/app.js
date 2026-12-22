@@ -185,12 +185,17 @@ function selectPlayer(pid) {
 
 async function loadDetail() {
   if (!S.pid) return;
+  const load = (S.loads = (S.loads || 0) + 1);
   try {
     const detail = await api(`/api/players/${encodeURIComponent(S.pid)}`);
+    if (load !== S.loads) return; // a later request has newer details
     if (S.pending && S.detail?.selection) detail.selection = S.detail.selection;
     S.detail = detail;
+    // Live events are compared with the plan shown, also when the first
+    // event came before these details did.
+    S.lastLiveKey = liveKey({ run_id: detail.run_id, has_plan: !!detail.state?.plan });
   } catch (e) {
-    toast(e.message);
+    if (load === S.loads) toast(e.message);
     return;
   }
   if (S.detail.connected && S.detail.phase === "idle" && activeServer()) {
@@ -497,14 +502,7 @@ function renderSummary() {
       <label class="opt"><input type="checkbox" data-option="organize"${opts.organize ? " checked" : ""}><span>Organize my own files<small>Music you copied yourself is moved into Music/Artist/Album (Year). It's never deleted.</small></span></label>
       <label class="opt"><input type="checkbox" data-option="covers"${opts.covers ? " checked" : ""}><span>Add album covers<small>A cover.jpg in each album folder, for Rockbox's album art.</small></span></label>
       <label class="opt"><input type="checkbox" data-option="convert"${opts.convert ? " checked" : ""}><span>Convert lossless files to MP3<small>FLAC and other lossless files are copied as MP3: about a fifth of the space, and easier on the battery. Navidrome converts them, so the first sync takes longer. Files that are already MP3 or AAC are copied as they are.</small></span></label>
-      ${
-        opts.convert
-          ? `<label class="opt sub"><span>Bitrate<small>256 kbps sounds the same as the original to most ears.</small></span>
-          <select data-option-select="convert_bitrate" aria-label="MP3 bitrate">${[128, 192, 256, 320]
-            .map((k) => `<option value="${k}"${opts.convert_bitrate === k ? " selected" : ""}>${k} kbps</option>`)
-            .join("")}</select></label>`
-          : ""
-      }
+      ${convertOptions(opts)}
       <label class="opt"><input type="checkbox" data-option="remove_gone"${opts.remove_gone ? " checked" : ""}><span>Remove songs the server no longer has<small>Off: they stay on the player.</small></span></label>
       <p>${
         S.renaming
@@ -882,6 +880,31 @@ function confirmDialog(title, text, yes) {
 
 // ---------------------------------------------------------------- options
 
+function convertOptions(opts) {
+  const other = plan()?.convert?.other_format || 0;
+  const rows = [];
+  if (opts.convert)
+    rows.push(`<label class="subopt"><span>Bitrate<small>256 kbps sounds the same as the original to most ears.</small></span>
+      <select data-option-select="convert_bitrate">${[128, 192, 256, 320]
+        .map((k) => `<option value="${k}"${opts.convert_bitrate === k ? " selected" : ""}>${k} kbps</option>`)
+        .join("")}</select></label>`);
+  if (opts.convert || other) {
+    const change = opts.convert ? "Convert them too" : "Copy the originals again";
+    const hint = !plan()
+      ? "Checking which ones differ."
+      : !other
+      ? "All of them match this setting."
+      : `${plural(other, "song")} ${other === 1 ? "has" : "have"} a different format. ${
+          opts.convert_existing ? "The next sync replaces them, which can take a while." : "Only newly copied songs use this setting."
+        }`;
+    rows.push(`<label class="subopt"><span>Songs already on the player<small>${hint}</small></span>
+      <select data-option-select="convert_existing">
+        <option value="0"${opts.convert_existing ? "" : " selected"}>Leave as they are</option>
+        <option value="1"${opts.convert_existing ? " selected" : ""}>${change}</option></select></label>`);
+  }
+  return rows.length ? `<div class="subopts">${rows.join("")}</div>` : "";
+}
+
 async function setOption(name, value) {
   try {
     const detail = await api(`/api/players/${encodeURIComponent(S.pid)}/options`, { method: "PUT", body: { [name]: value } });
@@ -1115,7 +1138,10 @@ function bindEvents() {
       return;
     }
     if (t.matches("[data-option]")) return setOption(t.dataset.option, t.checked);
-    if (t.matches("[data-option-select]")) return setOption(t.dataset.optionSelect, Number(t.value));
+    if (t.matches("[data-option-select]")) {
+      const name = t.dataset.optionSelect;
+      return setOption(name, name === "convert_existing" ? t.value === "1" : Number(t.value));
+    }
     if (t.id === "switcher") return selectPlayer(t.value);
   });
 

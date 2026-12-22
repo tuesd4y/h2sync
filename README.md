@@ -18,8 +18,8 @@ too.
 - **Smaller files if you want them.** Turn on "Convert lossless files to MP3"
   for a player and FLAC and other lossless files arrive as MP3 at the bitrate
   you pick (128 to 320 kbps), with their tags. Navidrome does the converting.
-  Changing the setting later converts or restores the songs already on the
-  player.
+  Songs already on the player stay as they are unless you choose to change
+  them too.
 - **Plays back to the server.** Plays from Rockbox's `playback.log` are sent to
   Navidrome as scrobbles with their original timestamps. Navidrome forwards them
   to Last.fm or ListenBrainz if you've linked one.

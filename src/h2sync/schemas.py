@@ -32,6 +32,7 @@ class OptionsIn(BaseModel):
     covers: bool | None = None
     convert: bool | None = None
     convert_bitrate: Literal[128, 192, 256, 320] | None = None
+    convert_existing: bool | None = None
     auto_sync: bool | None = None
 
 

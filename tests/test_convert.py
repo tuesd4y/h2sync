@@ -63,7 +63,7 @@ def test_lossless_files_arrive_as_mp3(device: Path) -> None:
     save_selection(device, SERVER, artists=["ar-ph"])
     plan, result = sync(device, api)
 
-    assert plan["convert"] == {"enabled": True, "kbps": 256, "songs": 2, "replacing": 0}
+    assert plan["convert"] == {"enabled": True, "kbps": 256, "songs": 2, "replacing": 0, "other_format": 0}
     assert plan["download_bytes"] == (2 + 3) * 32_000 + 2 * 4096 + songs()[2]["size"]
     assert result["downloaded"] == 3
     assert files(device) == {
@@ -87,7 +87,7 @@ def test_changing_the_setting_converts_what_is_on_the_player(device: Path) -> No
     sync(device, api)
     assert f"{DUMMY}/01 - Roads.flac" in files(device)
 
-    options(device, convert=True, convert_bitrate=256)
+    options(device, convert=True, convert_bitrate=256, convert_existing=True)
     plan, result = sync(device, api)
     assert plan["convert"]["replacing"] == 2 and plan["downloads"] == 2
     on_card = songs()[0]["size"] + songs()[1]["size"] + songs()[2]["size"]
@@ -107,12 +107,32 @@ def test_changing_the_setting_converts_what_is_on_the_player(device: Path) -> No
 
     options(device, convert=False)
     plan, _ = sync(device, api)
-    assert plan["convert"] == {"enabled": False, "kbps": None, "songs": 0, "replacing": 2}
+    assert plan["convert"] == {"enabled": False, "kbps": None, "songs": 0, "replacing": 2, "other_format": 2}
     assert sorted(files(device)) == [
         f"{DUMMY}/01 - Roads.flac",
         f"{DUMMY}/02 - Sour Times.flac",
         f"{DUMMY}/03 - Glory Box.mp3",
     ]
+
+
+def test_songs_on_the_player_stay_unless_asked(device: Path) -> None:
+    before, new = songs()[:1], songs()
+    save_selection(device, SERVER, artists=["ar-ph"])
+    sync(device, FakeSubsonic(before))
+
+    options(device, convert=True)
+    plan, _ = sync(device, FakeSubsonic(new))
+    assert plan["convert"] == {"enabled": True, "kbps": 256, "songs": 1, "replacing": 0, "other_format": 1}
+    assert plan["artists"][0]["bytes"] == new[0]["size"] + 3 * 32_000 + 4096 + new[2]["size"]
+    assert sorted(files(device)) == [
+        f"{DUMMY}/01 - Roads.flac",
+        f"{DUMMY}/02 - Sour Times.mp3",
+        f"{DUMMY}/03 - Glory Box.mp3",
+    ]
+
+    options(device, convert=False)
+    plan, _ = sync(device, FakeSubsonic(new))
+    assert plan["downloads"] == 0 and plan["convert"]["other_format"] == 1
 
 
 def test_converted_files_are_found_again_after_a_rescan(device: Path) -> None:

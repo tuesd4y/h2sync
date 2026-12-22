@@ -27,6 +27,7 @@ class Context:
         self.why: dict[str, list[str]] = data.get("pick_why", {})
         self.in_playlists: set[str] = {sid for ids in data.get("listed_tracks", {}).values() for sid in ids}
         self.convert: dict = data.get("convert") or {}
+        self.staying_sizes: dict[str, int] = data.get("staying_sizes", {})
 
     def chosen(self, key: str, ids: Iterable[str]) -> bool:
         return key in {self.repicked.get(i, i) for i in ids}
@@ -40,7 +41,9 @@ class Context:
                 reasons.add("playlists")
         return {
             "tracks": len(ids),
-            "bytes": sum(planned_size(s, target_format(s, self.convert)) for s in songs),
+            "bytes": sum(
+                self.staying_sizes.get(s["id"]) or planned_size(s, target_format(s, self.convert)) for s in songs
+            ),
             "on_card": sum(1 for i in ids if i in self.on_card),
             "after_sync": sum(1 for i in ids if i in self.wanted),
             "reasons": sorted(reasons),

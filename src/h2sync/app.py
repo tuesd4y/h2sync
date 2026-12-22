@@ -60,7 +60,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         if request.method not in SAFE_METHODS and request.url.path.startswith("/api/"):
             if not same_site(request, allowed):
                 return JSONResponse({"detail": "Changes must come from the H2Sync page, as JSON"}, status_code=403)
-        return await call_next(request)
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            # Browsers check for a newer page, script and stylesheet each time,
+            # so an update never mixes old and new ones.
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @app.exception_handler(Busy)
     async def busy(request: Request, exc: Busy) -> JSONResponse:

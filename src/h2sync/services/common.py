@@ -54,6 +54,7 @@ DEVICE_DEFAULTS = {
     "remove_gone": False,  # also remove synced songs the server no longer has
     "convert": False,  # convert lossless files to MP3 while copying
     "convert_bitrate": 256,  # kbps
+    "convert_existing": False,  # also bring synced songs already on the card to the format above
     "player_id": None,  # stable id, set the first time H2Sync sees the card
     "player_name": None,  # shown name, default: the volume label
     # server key -> {"names": [...], "patterns": [...], "albums": [album ids], "tracks": [song ids],

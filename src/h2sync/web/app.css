@@ -147,8 +147,11 @@ button, input, select { font: inherit; color: inherit; }
 .opt { display: grid; grid-template-columns: 20px 1fr; gap: 4px 6px; margin: 0 0 12px; max-width: 70ch; cursor: pointer; }
 .opt input { margin: 2px 0 0; accent-color: var(--accent); }
 .opt span small { display: block; color: var(--muted); }
-.opt.sub { grid-template-columns: 1fr auto; align-items: center; margin-left: 26px; cursor: default; }
-.opt.sub select { padding: 4px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); }
+.subopts { margin: 0 0 14px 26px; max-width: calc(70ch - 26px); }
+.subopt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; padding: 8px 0; }
+.subopt span { flex: 1 1 220px; }
+.subopt small { display: block; color: var(--muted); }
+.subopt select { flex: none; padding: 4px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); }
 .opt.first { padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--surface); grid-template-columns: 20px 1fr; }
 .chosen { display: flex; flex-wrap: wrap; gap: 6px; max-width: 90ch; }
 .chip {
