@@ -132,6 +132,7 @@ class Download:
             "GET", f"{api.server}/rest/{endpoint}", params=api._params(params), timeout=STREAM_TIMEOUT
         )
         self._chunks: Iterator[bytes] = iter(())
+        self.content_type = ""
 
     def __enter__(self) -> Download:
         try:
@@ -141,7 +142,8 @@ class Download:
         if resp.is_error:
             self._stream.__exit__(None, None, None)
             raise SyncError(f"HTTP {resp.status_code}")
-        if resp.headers.get("content-type", "").split(";")[0].strip() in ("application/json", "text/xml"):
+        self.content_type = resp.headers.get("content-type", "").split(";")[0].strip()
+        if self.content_type in ("application/json", "text/xml"):
             self._stream.__exit__(None, None, None)
             raise SyncError(f"{self.endpoint}: server returned an error instead of a file")
         self._chunks = resp.iter_bytes(CHUNK_SIZE)

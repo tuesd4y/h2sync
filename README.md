@@ -15,6 +15,11 @@ too.
   are copied as the original files into
   `/Music/<Album Artist>/<Album> (<Year>)/<NN> - <Title>.<ext>`, with a
   `cover.jpg` per album and `/Playlists/<name>.m3u8` for Rockbox.
+- **Smaller files if you want them.** Turn on "Convert lossless files to MP3"
+  for a player and FLAC and other lossless files arrive as MP3 at the bitrate
+  you pick (128 to 320 kbps), with their tags. Navidrome does the converting.
+  Changing the setting later converts or restores the songs already on the
+  player.
 - **Plays back to the server.** Plays from Rockbox's `playback.log` are sent to
   Navidrome as scrobbles with their original timestamps. Navidrome forwards them
   to Last.fm or ListenBrainz if you've linked one.

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -28,6 +30,8 @@ class OptionsIn(BaseModel):
     remove_gone: bool | None = None
     organize: bool | None = None
     covers: bool | None = None
+    convert: bool | None = None
+    convert_bitrate: Literal[128, 192, 256, 320] | None = None
     auto_sync: bool | None = None
 
 

@@ -1,7 +1,6 @@
 """A small Navidrome stand-in: library data, an in-process fake client, and the
 same data served over HTTP (for pytest-httpserver) to test the real client."""
 
-import contextlib
 import io
 import json
 import re
@@ -14,7 +13,9 @@ SERVER = {"name": "Test", "url": "http://navidrome.test", "user": "me", "salt": 
 JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 60
 
 
-def song(sid, title, album_id, album, artists, genres=(), genre_field=None, year=2000, track=1):
+def song(
+    sid, title, album_id, album, artists, genres=(), genre_field=None, year=2000, track=1, suffix="mp3", duration=200
+):
     """artists: [(id, name)] album artists; the first is the main one."""
     s = {
         "id": sid,
@@ -25,8 +26,10 @@ def song(sid, title, album_id, album, artists, genres=(), genre_field=None, year
         "albumArtists": [{"id": i, "name": n} for i, n in artists],
         "year": year,
         "track": track,
-        "suffix": "mp3",
-        "size": 1000 + sum(map(ord, sid)) * 7 + len(sid),
+        "suffix": suffix,
+        # FLAC at about 1000 kbps; MP3s small, of a size unique to the song.
+        "size": duration * 125_000 if suffix == "flac" else 1000 + sum(map(ord, sid)) * 7 + len(sid),
+        "duration": duration,
     }
     if genres:
         s["genres"] = [{"name": g} for g in genres]
@@ -70,6 +73,7 @@ class FakeSubsonic:
         self._playlists = playlists or {}
         self.artist_calls = 0
         self.scrobbled: list[tuple[str, int]] = []
+        self.streams: list[tuple[str, dict]] = []
 
     def all_songs(self):
         return [dict(s) for s in self.songs]
@@ -115,11 +119,28 @@ class FakeSubsonic:
         size = next(s["size"] for s in self.songs if s["id"] == sid)
         return b"\0" * size
 
+    def converted(self, sid, kbps) -> bytes:
+        duration = next(s["duration"] for s in self.songs if s["id"] == sid)
+        return b"\xff" * (duration * kbps * 125)
+
     def open_stream(self, endpoint, params):
-        return contextlib.closing(io.BytesIO(self.file(dict(params)["id"])))
+        args = dict(params)
+        self.streams.append((endpoint, args))
+        if endpoint == "stream" and args.get("format") == "mp3":
+            return FakeDownload(self.converted(args["id"], int(args["maxBitRate"])), "audio/mpeg")
+        return FakeDownload(self.file(args["id"]))
 
     def scrobble(self, plays):
         self.scrobbled += plays
+
+
+class FakeDownload(io.BytesIO):
+    def __init__(self, data: bytes, content_type: str = "audio/mpeg"):
+        super().__init__(data)
+        self.content_type = content_type
+
+    def __enter__(self):
+        return self
 
 
 class NavidromeHandler:
@@ -177,6 +198,10 @@ class NavidromeHandler:
             if not any(s["id"] == one.get("id") for s in f.songs):
                 return self.error(70, "Song not found")
             return Response(f.file(one["id"]), content_type="audio/mpeg")
+        if endpoint == "stream":
+            if one.get("format") == "mp3":
+                return Response(f.converted(one["id"], int(one["maxBitRate"])), content_type="audio/mpeg")
+            return Response(f.file(one["id"]), content_type="audio/flac")
         if endpoint == "getCoverArt":
             return Response(JPEG, content_type="image/jpeg")
         return self.error(0, f"unknown endpoint {endpoint}")

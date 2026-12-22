@@ -8,6 +8,7 @@ import collections
 from collections.abc import Iterable
 from typing import Any
 
+from h2sync.services.convert import planned_size, target_format
 from h2sync.services.selection import selected
 from h2sync.services.songs import album_artist, album_artist_ids, label_key, song_genres, song_label
 
@@ -25,6 +26,7 @@ class Context:
         self.wanted: set[str] = set(data.get("wanted", {}))
         self.why: dict[str, list[str]] = data.get("pick_why", {})
         self.in_playlists: set[str] = {sid for ids in data.get("listed_tracks", {}).values() for sid in ids}
+        self.convert: dict = data.get("convert") or {}
 
     def chosen(self, key: str, ids: Iterable[str]) -> bool:
         return key in {self.repicked.get(i, i) for i in ids}
@@ -38,7 +40,7 @@ class Context:
                 reasons.add("playlists")
         return {
             "tracks": len(ids),
-            "bytes": sum(int(s.get("size") or 0) for s in songs),
+            "bytes": sum(planned_size(s, target_format(s, self.convert)) for s in songs),
             "on_card": sum(1 for i in ids if i in self.on_card),
             "after_sync": sum(1 for i in ids if i in self.wanted),
             "reasons": sorted(reasons),

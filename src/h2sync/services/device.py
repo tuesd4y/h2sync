@@ -53,13 +53,14 @@ def album_dir(cfg: dict, song: dict) -> str:
     return f"{cfg['music_dir']}/{artist}/{album}"
 
 
-def standard_path(cfg: dict, song: dict) -> str:
-    """/Music/<Album Artist>/<Album> (<Year>)/<NN> - <Title>.<ext>"""
+def standard_path(cfg: dict, song: dict, suffix: str | None = None) -> str:
+    """/Music/<Album Artist>/<Album> (<Year>)/<NN> - <Title>.<ext>, with the
+    song's own type unless suffix says otherwise (a converted file)."""
     track, disc = song.get("track"), song.get("discNumber")
     prefix = ""
     if track:
         prefix = f"{int(disc)}-{int(track):02d} - " if disc and int(disc) > 1 else f"{int(track):02d} - "
-    ext = (song.get("suffix") or Path(song.get("path", "")).suffix.lstrip(".") or "bin").lower()
+    ext = (suffix or song.get("suffix") or Path(song.get("path", "")).suffix.lstrip(".") or "bin").lower()
     title = safe_part(song.get("title"), song["id"], 90 - len(prefix))
     return f"{album_dir(cfg, song)}/{prefix}{title}.{safe_part(ext, 'bin', 8)}"
 

@@ -440,11 +440,13 @@ function renderLcd() {
     }
     const parts = [
       pl.downloads ? `${plural(pl.downloads, "song")} to copy` : "",
+      pl.convert?.songs ? `${pl.convert.songs} as MP3` : "",
       pl.deletions + pl.duplicates ? `${pl.deletions + pl.duplicates} to remove` : "",
       pl.moves ? `${pl.moves} to organize` : "",
       pl.scrobbles.pending ? `${plural(pl.scrobbles.pending, "play")} to send` : "",
     ].filter(Boolean);
-    const est = pl.estimate_s ? `, about ${fmtDuration(pl.estimate_s)}` : "";
+    // Converting runs at Navidrome's pace, which the card's write speed doesn't tell.
+    const est = pl.estimate_s && !pl.convert?.songs ? `, about ${fmtDuration(pl.estimate_s)}` : "";
     return setLcd(`${p.name} is ready to sync`, parts.join(", ") + est);
   }
   setLcd(p.name, st?.step || "");
@@ -494,6 +496,15 @@ function renderSummary() {
       <label class="opt"><input type="checkbox" data-option="scrobble"${opts.scrobble ? " checked" : ""}><span>Send plays to Navidrome<small>Plays from Rockbox's playback log are scrobbled with their original times.</small></span></label>
       <label class="opt"><input type="checkbox" data-option="organize"${opts.organize ? " checked" : ""}><span>Organize my own files<small>Music you copied yourself is moved into Music/Artist/Album (Year). It's never deleted.</small></span></label>
       <label class="opt"><input type="checkbox" data-option="covers"${opts.covers ? " checked" : ""}><span>Add album covers<small>A cover.jpg in each album folder, for Rockbox's album art.</small></span></label>
+      <label class="opt"><input type="checkbox" data-option="convert"${opts.convert ? " checked" : ""}><span>Convert lossless files to MP3<small>FLAC and other lossless files are copied as MP3: about a fifth of the space, and easier on the battery. Navidrome converts them, so the first sync takes longer. Files that are already MP3 or AAC are copied as they are.</small></span></label>
+      ${
+        opts.convert
+          ? `<label class="opt sub"><span>Bitrate<small>256 kbps sounds the same as the original to most ears.</small></span>
+          <select data-option-select="convert_bitrate" aria-label="MP3 bitrate">${[128, 192, 256, 320]
+            .map((k) => `<option value="${k}"${opts.convert_bitrate === k ? " selected" : ""}>${k} kbps</option>`)
+            .join("")}</select></label>`
+          : ""
+      }
       <label class="opt"><input type="checkbox" data-option="remove_gone"${opts.remove_gone ? " checked" : ""}><span>Remove songs the server no longer has<small>Off: they stay on the player.</small></span></label>
       <p>${
         S.renaming
@@ -721,7 +732,13 @@ function changeTabs(pl) {
     ...pl.stale_playlists.map((d) => [`Playlist file ${d.file}`, ""]),
   ];
   return {
-    Copy: { count: pl.downloads, rows: pl.download_items.map((d) => [d.label, fmtBytes(d.size)]) },
+    Copy: {
+      count: pl.downloads,
+      rows: pl.download_items.map((d) => [
+        d.label + (d.replaces ? " (replaces the copy on the player)" : ""),
+        d.convert ? `about ${fmtBytes(d.size)} as MP3` : fmtBytes(d.size),
+      ]),
+    },
     Remove: { count: pl.deletions + pl.duplicates + pl.stale_playlists.length, rows: remove },
     Organize: { count: pl.moves, rows: pl.move_items.map((m) => [`${m.from} → ${m.to}`, ""]) },
     "Plays to send": { count: s.pending, rows: s.items.map((x) => [x.label, x.when]) },
@@ -1098,6 +1115,7 @@ function bindEvents() {
       return;
     }
     if (t.matches("[data-option]")) return setOption(t.dataset.option, t.checked);
+    if (t.matches("[data-option-select]")) return setOption(t.dataset.optionSelect, Number(t.value));
     if (t.id === "switcher") return selectPlayer(t.value);
   });
 

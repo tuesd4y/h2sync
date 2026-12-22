@@ -52,6 +52,8 @@ DEVICE_DEFAULTS = {
     "min_play_seconds": 240,
     "scrobble": True,  # send plays from the playback log to the server
     "remove_gone": False,  # also remove synced songs the server no longer has
+    "convert": False,  # convert lossless files to MP3 while copying
+    "convert_bitrate": 256,  # kbps
     "player_id": None,  # stable id, set the first time H2Sync sees the card
     "player_name": None,  # shown name, default: the volume label
     # server key -> {"names": [...], "patterns": [...], "albums": [album ids], "tracks": [song ids],

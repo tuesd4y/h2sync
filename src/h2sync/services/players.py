@@ -28,7 +28,7 @@ log = logging.getLogger("h2sync.players")
 PLAYERS_REL = "players.json"
 EJECT_DIR = ".eject"
 IDLE_PHASES = ("planning", "ready", "done", "cancelled", "error")
-CARD_OPTIONS = ("player_name", "scrobble", "remove_gone", "organize", "covers")
+CARD_OPTIONS = ("player_name", "scrobble", "remove_gone", "organize", "covers", "convert", "convert_bitrate")
 
 
 class Busy(SyncError):

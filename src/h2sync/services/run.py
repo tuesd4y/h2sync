@@ -26,6 +26,8 @@ from h2sync.services.common import (
     Cancelled,
     SyncError,
 )
+from h2sync.services.convert import kbps, planned_size, target_format
+from h2sync.services.convert import request as convert_request
 from h2sync.services.device import (
     album_dir,
     append_ledger,
@@ -203,7 +205,10 @@ class Run:
         for rel, size in on_card.items():
             sid = by_manifest_path.get(fold(rel))
             if sid is None or sid not in by_id:
-                candidates = by_size.get((size, rel.rsplit(".", 1)[-1].lower()), [])
+                # A converted file is looked up by the original it was made from.
+                source = (manifest["songs"].get(sid) or {}).get("source") if sid else None
+                match = (source["size"], source["suffix"]) if source else (size, rel.rsplit(".", 1)[-1].lower())
+                candidates = by_size.get(match, [])
                 if len(candidates) == 1 and (sid is None or candidates[0]["id"] not in manifest["songs"]):
                     if sid is not None:
                         rekey[sid] = candidates[0]["id"]
@@ -231,7 +236,8 @@ class Run:
                 layout[sid] = {"path": copies[0][0], "size": copies[0][1], "origin": origin}
                 taken.add(fold(copies[0][0]))
                 continue
-            target = standard_path(cfg, song) if cfg["organize"] else copies[0][0]
+            suffix = copies[0][0].rsplit(".", 1)[-1] if "." in copies[0][0] else None
+            target = standard_path(cfg, song, suffix) if cfg["organize"] else copies[0][0]
             if fold(target) in taken:
                 target = disambiguate(target, sid)
             taken.add(fold(target))
@@ -244,6 +250,9 @@ class Run:
             if not entry:
                 adopt[sid] = keep_copy[0]
             layout[sid] = {"path": target, "size": keep_copy[1], "origin": origin}
+            if entry and origin == "sync" and entry.get("format"):
+                layout[sid]["format"] = entry["format"]
+                layout[sid]["source"] = entry.get("source")
 
         # Albums are kept whole by id, so tracks added to one later come along;
         # single tracks by song id. An id the server no longer has is found
@@ -372,15 +381,40 @@ class Run:
                 {"name": name, "file": rel, "ids": ids, "suggestion": renamed_playlist(name, server_names)}
             )
 
+        # A synced song in another format than the settings ask for (converting
+        # turned on or off, another bitrate) is copied again and the old file
+        # removed once the new one is in place.
         downloads: list[dict[str, Any]] = []
+        moving = {m["id"]: m for m in moves}
+        replaced: dict[str, int] = {}
         for sid, song in wanted.items():
+            fmt = target_format(song, cfg)
+            replaces = None
             if sid in layout:
-                continue
-            target = standard_path(cfg, song)
-            if fold(target) in taken:
-                target = disambiguate(target, sid)
-            taken.add(fold(target))
-            downloads.append({"id": sid, "path": target, "size": int(song.get("size") or 0), "label": song_label(song)})
+                have = layout[sid]
+                if have["origin"] != "sync" or sid not in by_id or have.get("format") == fmt:
+                    continue
+                move = moving.pop(sid, None)
+                replaces = move["from"] if move else have["path"]
+                replaced[sid] = have["size"]
+            target = standard_path(cfg, song, "mp3" if fmt else None)
+            if not (replaces and fold(target) == fold(replaces)):
+                if fold(target) in taken:
+                    target = disambiguate(target, sid)
+                taken.add(fold(target))
+            item: dict[str, Any] = {
+                "id": sid,
+                "path": target,
+                "size": planned_size(song, fmt),
+                "label": song_label(song),
+            }
+            if fmt:
+                item["format"] = fmt
+                item["source"] = {"size": int(song.get("size") or 0), "suffix": (song.get("suffix") or "").lower()}
+            if replaces:
+                item["replaces"] = replaces
+            downloads.append(item)
+        moves = [m for m in moves if m["id"] in moving]
 
         deletions: list[dict[str, Any]] = [
             {"id": sid, "path": e["path"], "size": e["size"], "label": song_label(by_id[sid])}
@@ -448,7 +482,7 @@ class Run:
                 "albums": len({s.get("albumId") for s in songs}),
                 "tracks": len(songs),
                 "new": sum(1 for s in songs if s["id"] not in layout),
-                "bytes": sum(int(s.get("size") or 0) for s in songs),
+                "bytes": sum(planned_size(s, target_format(s, cfg)) for s in songs),
             }
 
         artists = [
@@ -508,9 +542,12 @@ class Run:
         )
 
         download_bytes = sum(d["size"] for d in downloads)
-        freed = sum(d["size"] for d in deletions) + sum(d["size"] for d in duplicates)
+        replaced_bytes = sum(replaced.values())
+        freed = sum(d["size"] for d in deletions) + sum(d["size"] for d in duplicates) + replaced_bytes
         estimate = (download_bytes / write_bps + len(downloads) * PER_FILE_OVERHEAD_S) if write_bps else None
-        capacity = self._capacity(usage, layout, on_card, unmatched_files, download_bytes, deletions, duplicates)
+        capacity = self._capacity(
+            usage, layout, on_card, unmatched_files, download_bytes, deletions, duplicates, replaced_bytes
+        )
 
         self.plan_data = {
             "wanted": wanted,
@@ -533,6 +570,7 @@ class Run:
             "pick_labels": pick_labels,
             "pick_why": {sid: sorted(why) for sid, why in pick_why.items()},
             "listed_tracks": listed_tracks,
+            "convert": {"convert": cfg.get("convert"), "convert_bitrate": cfg.get("convert_bitrate")},
         }
         synced = sum(1 for e in layout.values() if e["origin"] == "sync")
         plan = {
@@ -567,7 +605,16 @@ class Run:
             "on_device": sum(1 for sid in wanted if sid in layout),
             "downloads": len(downloads),
             "download_bytes": download_bytes,
-            "download_items": [{"label": d["label"], "size": d["size"]} for d in downloads[:500]],
+            "download_items": [
+                {"label": d["label"], "size": d["size"], "convert": "format" in d, "replaces": "replaces" in d}
+                for d in downloads[:500]
+            ],
+            "convert": {
+                "enabled": bool(cfg.get("convert")),
+                "kbps": kbps(fmt) if (fmt := target_format({"suffix": "flac"}, cfg)) else None,
+                "songs": sum(1 for d in downloads if "format" in d),
+                "replacing": len(replaced),
+            },
             "estimate_s": estimate,
             "moves": len(moves),
             "move_items": [{"from": m["from"], "to": m["to"]} for m in moves[:500]],
@@ -611,7 +658,9 @@ class Run:
         return plan
 
     @staticmethod
-    def _capacity(usage, layout, on_card, unmatched_files, download_bytes, deletions, duplicates) -> dict[str, Any]:
+    def _capacity(
+        usage, layout, on_card, unmatched_files, download_bytes, deletions, duplicates, replaced_bytes=0
+    ) -> dict[str, Any]:
         """The card's space: synced music, your own files (kept or not on the
         server), everything else, and free; now and after this sync."""
         music = sum(e["size"] for e in layout.values() if e["origin"] == "sync")
@@ -620,7 +669,7 @@ class Run:
         used = usage.total - usage.free
         dup_music = sum(d["size"] for d in duplicates if layout.get(d["id"], {}).get("origin") == "sync")
         dup_own = sum(d["size"] for d in duplicates) - dup_music
-        removed = sum(d["size"] for d in deletions)
+        removed = sum(d["size"] for d in deletions) + replaced_bytes
         music_after = music + download_bytes - removed - dup_music
         own_after = own - dup_own
         return {
@@ -894,7 +943,11 @@ class Run:
             got = 0
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                with self.api.open_stream("download", [("id", d["id"])]) as resp, tmp.open("wb") as fh:
+                endpoint, params = convert_request(d["id"], d.get("format"))
+                with self.api.open_stream(endpoint, params) as resp, tmp.open("wb") as fh:
+                    if d.get("format") and resp.content_type != "audio/mpeg":
+                        sent = resp.content_type or "a file"
+                        raise SyncError(f"Navidrome sent {sent} instead of an MP3; check its mp3 transcoding")
                     while True:
                         if self.cancel_event.is_set():
                             raise Cancelled()
@@ -939,10 +992,16 @@ class Run:
             t["files_done"] += 1
             result["downloaded"] += 1
             result["downloaded_bytes"] += got
-            manifest["songs"][d["id"]] = {"path": d["path"], "size": got, "origin": "sync"}
+            entry = {"path": d["path"], "size": got, "origin": "sync"}
+            if d.get("format"):
+                entry |= {"format": d["format"], "source": d["source"]}
+            manifest["songs"][d["id"]] = entry
             manifest["history"][d["path"]] = d["id"]
+            if d.get("replaces") and fold(d["replaces"]) != fold(d["path"]):
+                (self.device / d["replaces"]).unlink(missing_ok=True)
             save_manifest(self.device, manifest)
-            self.log(f"Copied {d['label']} · {fmt_bytes(got)}", "ok")
+            how = f"Converted to MP3 {kbps(d['format'])} kbps" if d.get("format") else "Copied"
+            self.log(f"{how}: {d['label']} · {fmt_bytes(got)}", "ok")
             push(force=True)
         t["current"] = None
         push(force=True)
