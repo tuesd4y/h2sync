@@ -102,7 +102,7 @@ def eject(pid: str, state: StateDep) -> dict:
 
 def replan_if_idle(state: AppState, player: Player) -> None:
     if not player.busy:
-        state.players.plan(player.id)
+        state.players.plan(player.id, reuse=True)
 
 
 @router.get("/{pid}/selection")

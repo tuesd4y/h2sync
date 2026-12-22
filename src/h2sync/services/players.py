@@ -18,9 +18,9 @@ from h2sync.services.device import eject_device, list_volumes, load_last_sync, r
 from h2sync.services.formatting import plural
 from h2sync.services.notify import HIGH, LOW, NoNotifier, Notifier
 from h2sync.services.report import plan_notes
-from h2sync.services.run import Run
+from h2sync.services.run import PlanCache, Run
 from h2sync.services.selection import load_device_settings, make_cfg, player_identity, playlist_selection
-from h2sync.services.servers import Settings
+from h2sync.services.servers import Settings, server_key
 from h2sync.services.subsonic import Subsonic
 
 log = logging.getLogger("h2sync.players")
@@ -100,6 +100,7 @@ class Player:
     connected: bool = False
     run: Run | None = None
     library: list[dict] | None = field(default=None, repr=False)
+    cache: PlanCache | None = field(default=None, repr=False)
     # Set when an automatic sync stopped for someone to look at the plan.
     review: list[str] | None = None
     new: bool = False
@@ -165,6 +166,7 @@ class Players:
             for player in self.by_id.values():
                 if player.id not in seen and not player.busy:
                     player.connected = False
+                    player.cache = None
             return sorted(self.by_id.values(), key=lambda p: (not p.connected, p.name.casefold()))
 
     def get(self, pid: str) -> Player:
@@ -195,9 +197,11 @@ class Players:
 
     # ------------------------------------------------ runs
 
-    def plan(self, pid: str, wait: bool = False) -> Run:
+    def plan(self, pid: str, wait: bool = False, reuse: bool = False) -> Run:
         """Starts a fresh plan for the player, replacing any plan not yet synced.
-        With wait, returns once the plan is ready (or failed)."""
+        With reuse, what the last plan read from the device and the server is
+        used again (for a change of choices). With wait, returns once the plan
+        is ready (or failed)."""
         with self.lock:
             player = self.connected(pid)
             if player.busy:
@@ -206,7 +210,10 @@ class Players:
                 player.run.cancel_event.set()
             server = self.server()
             assert player.path is not None
-            run = Run(make_cfg(player.path, server), self.api_factory(server))
+            key = server_key(server)
+            if not (reuse and player.cache and player.cache.usable_for(key)):
+                player.cache = PlanCache(key)
+            run = Run(make_cfg(player.path, server), self.api_factory(server), player.cache)
             player.run = run
             player.library = None
             player.review = None
@@ -249,6 +256,7 @@ class Players:
         return run
 
     def _execute(self, player: Player, run: Run) -> None:
+        player.cache = None
         try:
             run.execute()
         except Exception as exc:
@@ -277,6 +285,7 @@ class Players:
                 if not ok:
                     raise SyncError(message)
             player.connected = False
+            player.cache = None
             if player.run:
                 player.run.update(device={"ejected": True})
             return message

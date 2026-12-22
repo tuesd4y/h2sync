@@ -87,6 +87,33 @@ def test_without_auto_sync_it_only_plans(players: Players, card: Path, notifier:
     assert notifier.titles == ["New player: 1234-ABCD"]
 
 
+def test_changing_choices_reuses_what_was_read(players: Players, card: Path, fake: FakeSubsonic, monkeypatch) -> None:
+    reads = {"library": 0, "speed": 0}
+    all_songs = fake.all_songs
+
+    def counting_library():
+        reads["library"] += 1
+        return all_songs()
+
+    def counting_speed(path):
+        reads["speed"] += 1
+
+    monkeypatch.setattr(fake, "all_songs", counting_library)
+    monkeypatch.setattr(h2run, "measure_device_write", counting_speed)
+    pid = connect(players)
+    players.plan(pid, wait=True)
+    save_selection(card, SERVER, artists=["ar-ph"])
+    run = players.plan(pid, wait=True, reuse=True)
+    assert reads == {"library": 1, "speed": 1}
+    assert run.state["plan"]["downloads"] == 2
+
+    players.sync(pid, wait=True)
+    players.plan(pid, wait=True, reuse=True)
+    assert reads == {"library": 2, "speed": 2}
+    players.plan(pid, wait=True)
+    assert reads == {"library": 3, "speed": 3}
+
+
 def test_auto_sync_syncs_ejects_and_notifies(players: Players, card: Path, devices: Path, notifier: Recorder) -> None:
     pid = connect(players)
     players.store.update(pid, auto_sync=True)

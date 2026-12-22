@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import collections
+import functools
 import json
 import os
 import shutil
@@ -8,10 +9,10 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Container
+from collections.abc import Callable, Container
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from h2sync.services.common import (
     ARCHIVE_REL,
@@ -51,6 +52,34 @@ from h2sync.services.selection import STARRED_PLAYLIST, read_device_playlist, re
 from h2sync.services.songs import album_artist_ids, album_label, label_key, song_genres, song_label
 from h2sync.services.subsonic import Subsonic
 
+T = TypeVar("T")
+
+
+class PlanCache:
+    """What a plan reads that changing the choices doesn't change: the
+    device's link, write speed and audio files, and the server's library.
+    Reused while choosing music; anything that changes the card or the
+    server starts a new one."""
+
+    MAX_AGE = 15 * 60
+
+    def __init__(self, server: str = ""):
+        self.server = server
+        self.created = time.monotonic()
+        self.values: dict[Any, Any] = {}
+        self.lock = threading.Lock()
+
+    def usable_for(self, server: str) -> bool:
+        return self.server == server and time.monotonic() - self.created < self.MAX_AGE
+
+    def get(self, key: Any, compute: Callable[[], T], on_miss: Callable[[], None] | None = None) -> T:
+        with self.lock:
+            if key not in self.values:
+                if on_miss:
+                    on_miss()
+                self.values[key] = compute()
+            return self.values[key]
+
 
 class Run:
     """One sync: build a plan, then (after confirmation) execute it.
@@ -58,8 +87,9 @@ class Run:
     All progress lives in self.state, a JSON-able dict guarded by self.lock;
     the terminal and the window both render from it."""
 
-    def __init__(self, cfg: dict, api: Subsonic):
+    def __init__(self, cfg: dict, api: Subsonic, cache: PlanCache | None = None):
         self.cfg = cfg
+        self.cache = cache or PlanCache()
         self.id = uuid.uuid4().hex  # unique per run, unlike id(), which is reused
         self.api = api
         self.device = cfg["device"]
@@ -117,23 +147,23 @@ class Run:
 
     # ------------------------------------------------ planning
 
+    def cached(self, key: Any, compute: Callable[[], T], step: str | None = None) -> T:
+        return self.cache.get(key, compute, (lambda: self.update(step=step)) if step else None)
+
     def build_plan(self) -> dict:
         cfg, device = self.cfg, self.device
         if not device.is_dir():
             raise SyncError(f"{device} is not available. Is the card or player plugged in?")
         rockbox = (device / ROCKBOX_DIR).is_dir()
 
-        self.update(step="Checking the connection")
-        link = link_info(device)
+        link = self.cached("link", lambda: link_info(device), "Checking the connection")
         usage = shutil.disk_usage(device)
         self.update(device={"free": usage.free, "total": usage.total, "link": link})
 
-        self.update(step="Measuring the device's write speed")
-        write_bps = measure_device_write(device)
+        write_bps = self.cached("write_bps", lambda: measure_device_write(device), "Measuring the device's write speed")
         self.update(device={"write_bps": write_bps})
 
-        self.update(step=f"Reading the library on {self.api.host}")
-        library = self.api.all_songs()
+        library = self.cached("library", self.api.all_songs, f"Reading the library on {self.api.host}")
         self.library = library
         by_id = {s["id"]: s for s in library}
         by_size: dict[tuple[int, str], list[dict]] = collections.defaultdict(list)
@@ -141,22 +171,20 @@ class Run:
             if lib_song.get("size"):
                 by_size[(int(lib_song["size"]), (lib_song.get("suffix") or "").lower())].append(lib_song)
 
-        self.update(step="Reading playlists")
-        server_playlists = self.api.playlists()
+        server_playlists = self.cached("playlists", self.api.playlists, "Reading playlists")
         server_names = [p["name"] for p in server_playlists]
         chosen = [p for p in server_playlists if selected(p["name"], cfg["selection"])]
         missing_names = sorted(set(cfg["selection"]["names"]) - set(server_names), key=str.casefold)
         playlist_tracks: dict[str, list[str]] = {}
         wanted: dict[str, dict] = {}
         for pl in chosen:
-            entries = self.api.playlist_songs(pl["id"])
+            entries = self.cached(("playlist", pl["id"]), functools.partial(self.api.playlist_songs, pl["id"]))
             playlist_tracks[pl["name"]] = [e["id"] for e in entries]
             for e in entries:
                 wanted.setdefault(e["id"], by_id.get(e["id"], e))
         starred = None
         if cfg["selection"]["starred"]:
-            self.update(step="Reading what's starred")
-            starred = self.api.starred()
+            starred = self.cached("starred", self.api.starred, "Reading what's starred")
 
         self.update(step="Scanning the device")
         manifest = load_manifest(device)
@@ -171,7 +199,7 @@ class Run:
         # or the same one after a rescan) is looked up again the same way, and
         # keeps being a synced file under its new id.
         rekey: dict[str, str] = {}  # old song id -> new song id
-        on_card = scan_device_audio(device)
+        on_card = self.cached("on_card", lambda: scan_device_audio(device))
         for rel, size in on_card.items():
             sid = by_manifest_path.get(fold(rel))
             if sid is None or sid not in by_id:
@@ -257,8 +285,9 @@ class Run:
         starred_artists = {a["id"] for a in (starred or {}).get("artist", [])}
         no_album_artists = bool(sel["artists"] or starred_artists) and not artist_names
         if no_album_artists:
-            self.update(step="Reading artists")
-            artist_names = {a["id"]: a.get("name") or "" for a in self.api.artists()}
+            artist_names = {
+                a["id"]: a.get("name") or "" for a in self.cached("artists", self.api.artists, "Reading artists")
+            }
         by_artist_label = collections.defaultdict(set)
         for aid, name in artist_names.items():
             by_artist_label[label_key(name)].add(aid)
@@ -266,7 +295,9 @@ class Run:
         found_artists = sorted({a for a in artist_hits.values() if a}, key=lambda a: artist_names[a].casefold())
         if no_album_artists:
             for aid in {*found_artists, *starred_artists}:
-                artist_albums[aid] = set(self.api.artist_album_ids(aid))
+                artist_albums[aid] = set(
+                    self.cached(("artist", aid), functools.partial(self.api.artist_album_ids, aid))
+                )
         artist_whole = {alb for aid in found_artists for alb in artist_albums[aid]}
 
         # Starred songs, albums (whole) and artists (all their albums), read
