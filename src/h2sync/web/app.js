@@ -890,15 +890,30 @@ function serverFormHtml() {
     </form>`;
 }
 
+// The players refresh calls render() every few seconds; redrawing a page
+// that holds a form would clear what's being typed.
+function setEmptyPage(view, html) {
+  const page = $("#page-empty");
+  if (page.dataset.view === view) return;
+  page.dataset.view = view;
+  page.innerHTML = html;
+}
+
 function renderAddServer() {
-  $("#page-empty").innerHTML = `<h2>Add your Navidrome server</h2>
-    <p>H2Sync copies music from it to your player and sends your plays back to it.</p>${serverFormHtml()}`;
+  setEmptyPage(
+    "add-server",
+    `<h2>Add your Navidrome server</h2>
+    <p>H2Sync copies music from it to your player and sends your plays back to it.</p>${serverFormHtml()}`,
+  );
 }
 
 function renderNoPlayer() {
-  $("#page-empty").innerHTML = S.info.nas
-    ? `<h2>Plug in your player</h2><p>Connect it to the NAS by USB. It shows up here as soon as it's mounted.</p>`
-    : `<h2>Plug in your player</h2><p>Connect it by USB, or put its card in a reader. Players with a Rockbox folder show up here on their own.</p>`;
+  setEmptyPage(
+    "no-player",
+    S.info.nas
+      ? `<h2>Plug in your player</h2><p>Connect it to the NAS by USB. It shows up here as soon as it's mounted.</p>`
+      : `<h2>Plug in your player</h2><p>Connect it by USB, or put its card in a reader. Players with a Rockbox folder show up here on their own.</p>`,
+  );
 }
 
 function showSignIn() {
@@ -908,6 +923,7 @@ function showSignIn() {
   for (const id of ["summary", "music", "changes"]) $(`#page-${id}`).hidden = true;
   const page = $("#page-empty");
   page.hidden = false;
+  page.dataset.view = "sign-in";
   page.innerHTML = `<h2>Sign in to H2Sync</h2>
     <form class="form" id="signInForm"><label><span>Password</span><input name="password" type="password" required autocomplete="current-password"></label>
     <p class="error" hidden></p><div class="row-actions"><button class="btn primary" type="submit">Sign in</button></div></form>`;
