@@ -139,6 +139,15 @@ def move_companions(src: Path, dst: Path) -> None:
             move_file(f, dst / f.name)
 
 
+def discard(path: Path) -> bool:
+    """Delete a file if the card lets us; a damaged entry can refuse even that."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
 def move_file(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     if fold(str(src)) == fold(str(dst)) and str(src) != str(dst):

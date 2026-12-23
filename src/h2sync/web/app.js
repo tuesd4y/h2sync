@@ -402,7 +402,7 @@ function renderLcd() {
   }
   if (!activeServer()) return setLcd("Add your Navidrome server to start", "");
   if (ph === "idle" || ph === "planning") return setLcd(`Checking ${p.name}`, st?.step || "", null);
-  if (ph === "error") return setLcd(`${p.name} couldn't be checked`, st?.error || "", undefined);
+  if (ph === "error") return setLcd(`${p.name} ${st?.sync_started ? "didn't finish syncing" : "couldn't be checked"}`, st?.error || "", undefined);
   if (RUNNING.includes(ph)) {
     const t = st.transfer;
     const index = RUNNING.indexOf(ph) + 1;

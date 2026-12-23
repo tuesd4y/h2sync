@@ -33,6 +33,7 @@ from h2sync.services.device import (
     append_ledger,
     device_rel,
     disambiguate,
+    discard,
     fold,
     link_info,
     load_manifest,
@@ -108,6 +109,7 @@ class Run:
             "phase": "planning",
             "step": "Starting",
             "error": None,
+            "sync_started": False,
             "device": {"name": volume_label(self.device), "path": str(self.device)},
             "server": {"url": cfg["server"], "name": cfg.get("server_name")},
             "plan": None,
@@ -785,6 +787,7 @@ class Run:
             "cancelled": False,
         }
         started = time.monotonic()
+        self.update(sync_started=True)
         try:
             self._scrobbles(p, result)
             self._organize(p, manifest, result)
@@ -982,13 +985,13 @@ class Run:
                     timing["write"] += time.monotonic() - f0
                 tmp.replace(dest)
             except Cancelled:
-                tmp.unlink(missing_ok=True)
+                discard(tmp)
                 t["bytes_done"] -= got
                 t["current"] = None
                 push(force=True)
                 raise
             except (SyncError, OSError) as exc:
-                tmp.unlink(missing_ok=True)
+                discard(tmp)
                 t["bytes_done"] -= got
                 t["bytes_total"] = max(t["bytes_total"] - d["size"], t["bytes_done"], 1)
                 t["failed"] += 1
@@ -1006,7 +1009,7 @@ class Run:
             manifest["songs"][d["id"]] = entry
             manifest["history"][d["path"]] = d["id"]
             if d.get("replaces") and fold(d["replaces"]) != fold(d["path"]):
-                (self.device / d["replaces"]).unlink(missing_ok=True)
+                discard(self.device / d["replaces"])
             save_manifest(self.device, manifest)
             how = f"Converted to MP3 {kbps(d['format'])} kbps" if d.get("format") else "Copied"
             self.log(f"{how}: {d['label']} · {fmt_bytes(got)}", "ok")
@@ -1021,7 +1024,7 @@ class Run:
             if root.is_dir():
                 for f in root.rglob("*"):
                     if f.name.endswith(PART_SUFFIXES):
-                        f.unlink(missing_ok=True)
+                        discard(f)
 
     def _covers(self, p: dict, result: dict) -> None:
         if not p["covers"]:
@@ -1061,7 +1064,7 @@ class Run:
             lines, present = ["#EXTM3U"], 0
             for sid in p["playlist_tracks"][pl["name"]]:
                 entry = manifest["songs"].get(sid)
-                if not entry or not (self.device / entry["path"]).exists():
+                if not entry or not os.path.exists(self.device / entry["path"]):
                     continue
                 song = p["wanted"].get(sid, {})
                 lines.append(f"#EXTINF:{int(song.get('duration') or -1)},{song_label(song)}")
@@ -1083,15 +1086,19 @@ class Run:
             manifest["playlists"].pop(s["name"], None)
             self.log(f"Removed playlist {s['file']}", "ok")
         for d in p["deletions"] + (p["orphans"] if self.remove_orphans else []):
-            (self.device / d["path"]).unlink(missing_ok=True)
+            if not discard(self.device / d["path"]):
+                self.log(f"Could not delete {d['path']}", "error")
+                continue
             manifest["songs"].pop(d["id"], None)
             result["deleted"] += 1
         for d in p["duplicates"]:
             keep = manifest["songs"].get(d["id"])
             # Only remove a duplicate once the copy being kept is confirmed in place.
-            if keep and fold(keep["path"]) != fold(d["path"]) and (self.device / keep["path"]).exists():
+            if keep and fold(keep["path"]) != fold(d["path"]) and os.path.exists(self.device / keep["path"]):
                 dup = self.device / d["path"]
-                dup.unlink(missing_ok=True)
+                if not discard(dup):
+                    self.log(f"Could not delete {d['path']}", "error")
+                    continue
                 result["deleted"] += 1
                 move_companions(dup.parent, (self.device / keep["path"]).parent)
         if result["deleted"]:
