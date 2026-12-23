@@ -17,6 +17,11 @@ too.
   `cover.jpg` per album and `/Playlists/<name>.m3u8` for Rockbox.
   A name pattern such as `Weekly-*` also brings playlists added later: `*` is
   any text, `?` one character, and upper and lower case matter.
+- **Audiobooks and podcasts.** Navidrome libraries named "Audiobooks" and
+  "Podcasts" get lists of their own and stay out of the music lists. Chosen
+  books go to `/Audiobooks/<Author>/<Book>/`. A chosen podcast keeps its newest
+  5 episodes (or as many as you set) in `/Podcasts/<Show>/`; older ones leave as
+  new ones arrive. Listening to either isn't sent to the server.
 - **Smaller files if you want them.** Turn on "Convert lossless files to MP3"
   for a player and FLAC and other lossless files arrive as MP3 at the bitrate
   you pick (128 to 320 kbps), with their tags. Navidrome does the converting.

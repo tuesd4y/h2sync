@@ -11,8 +11,9 @@ from typing import Any
 from h2sync.services.convert import planned_size, target_format
 from h2sync.services.selection import selected
 from h2sync.services.songs import album_artist, album_artist_ids, label_key, song_genres, song_label
+from h2sync.services.spoken import BOOK, DEFAULT_EPISODES, PODCAST, kept_episodes, music_only, show_key
 
-KINDS = ("playlists", "artists", "genres", "albums")
+KINDS = ("playlists", "artists", "genres", "albums", "books", "shows")
 
 
 class Context:
@@ -27,6 +28,7 @@ class Context:
         self.why: dict[str, list[str]] = data.get("pick_why", {})
         self.in_playlists: set[str] = {sid for ids in data.get("listed_tracks", {}).values() for sid in ids}
         self.convert: dict = data.get("convert") or {}
+        self.episodes: int = data.get("episodes", DEFAULT_EPISODES)
         self.staying_sizes: dict[str, int] = data.get("staying_sizes", {})
 
     def chosen(self, key: str, ids: Iterable[str]) -> bool:
@@ -53,7 +55,7 @@ class Context:
 def artists(songs: list[dict], ctx: Context) -> list[dict]:
     by_artist: dict[str, list[dict]] = collections.defaultdict(list)
     names: dict[str, str] = {}
-    for s in songs:
+    for s in music_only(songs):
         for aid, name in album_artist_ids(s):
             by_artist[aid].append(s)
             names.setdefault(aid, name)
@@ -75,7 +77,7 @@ def artists(songs: list[dict], ctx: Context) -> list[dict]:
 def genres(songs: list[dict], ctx: Context) -> list[dict]:
     by_genre: dict[str, list[dict]] = collections.defaultdict(list)
     spellings: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
-    for s in songs:
+    for s in music_only(songs):
         raw = [g.get("name") or "" for g in s.get("genres") or []] or (s.get("genre") or "").split(";")
         for name in raw:
             if name.strip():
@@ -101,9 +103,53 @@ def genres(songs: list[dict], ctx: Context) -> list[dict]:
     )
 
 
+def books(songs: list[dict], ctx: Context) -> list[dict]:
+    by_book: dict[str, list[dict]] = collections.defaultdict(list)
+    for s in songs:
+        if s.get("section") == BOOK:
+            by_book[s.get("albumId") or s["id"]].append(s)
+    return sorted(
+        (
+            {
+                "id": book_id,
+                # A file without an album tag still has a title.
+                "name": group[0].get("title") if (group[0].get("album") or "[")[0] == "[" else group[0]["album"],
+                "artist": album_artist(group[0]) or "Unknown",
+                "duration": sum(int(s.get("duration") or 0) for s in group),
+                "chosen": ctx.chosen(book_id, ctx.selection["books"]),
+                **ctx.counts(group),
+            }
+            for book_id, group in by_book.items()
+        ),
+        key=lambda b: (b["artist"].casefold(), str(b["name"]).casefold()),
+    )
+
+
+def shows(songs: list[dict], ctx: Context) -> list[dict]:
+    by_show: dict[str, list[dict]] = collections.defaultdict(list)
+    for s in songs:
+        if s.get("section") == PODCAST:
+            by_show[show_key(s)].append(s)
+    out = []
+    for group in by_show.values():
+        ids = sorted({s.get("albumId") or s["id"] for s in group})
+        chosen_as = [i for i in ctx.selection["shows"] if ctx.repicked.get(i, i) in ids]
+        out.append(
+            {
+                "id": ids[0],
+                "name": group[0].get("album") or "Unknown podcast",
+                "chosen": bool(chosen_as),
+                "chosen_as": chosen_as,
+                **ctx.counts(group),
+                "bytes": ctx.counts(kept_episodes(group, ctx.episodes))["bytes"],
+            }
+        )
+    return sorted(out, key=lambda s: s["name"].casefold())
+
+
 def albums(songs: list[dict], ctx: Context) -> list[dict]:
     by_album: dict[str, list[dict]] = collections.defaultdict(list)
-    for s in songs:
+    for s in music_only(songs):
         by_album[s.get("albumId") or s["id"]].append(s)
     tracks = {ctx.repicked.get(t, t) for t in ctx.selection["tracks"]}
     return sorted(
@@ -148,6 +194,9 @@ def playlists(server_playlists: list[dict], plan: dict | None, ctx: Context) -> 
     out = []
     for p in server_playlists:
         name = p["name"]
+        # An empty one is only listed while it's chosen, so it can be unticked.
+        if not p.get("songCount") and name not in ctx.selection["names"]:
+            continue
         info = planned.get(name, {})
         out.append(
             {

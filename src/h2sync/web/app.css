@@ -182,6 +182,8 @@ button, input, select { font: inherit; color: inherit; }
 
 .segments { display: none; }
 .panes { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.panes.single { grid-template-columns: 1fr; }
+.panes.single .pane { height: auto; }
 .pane { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; display: flex; flex-direction: column; height: 380px; overflow: hidden; }
 .pane header { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px 6px; }
 .pane h3 { margin: 0; font-size: 14px; font-weight: 650; }
@@ -315,7 +317,7 @@ dialog h2 { margin: 0 0 6px; font-size: 17px; }
   .foot .actions .primary { flex: 1; padding: 10px; }
   #showChanges { display: none; }
   .tabbar { display: flex; border-top: 1px solid var(--rule); background: var(--panel); padding-bottom: env(safe-area-inset-bottom); }
-  .tabbar button { flex: 1; border: 0; background: none; padding: 10px 4px 12px; color: var(--muted); font-weight: 600; cursor: pointer; }
+  .tabbar button { flex: 1; border: 0; background: none; padding: 10px 2px 12px; color: var(--muted); font-size: 13px; font-weight: 600; cursor: pointer; }
   .tabbar button[aria-selected="true"] { color: var(--accent); }
   .toast { bottom: 150px; }
 }

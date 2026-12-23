@@ -19,14 +19,26 @@ const KINDS = [
   ["artists", "Artists"],
   ["genres", "Genres"],
   ["albums", "Albums"],
+  ["books", "Audiobooks"],
+  ["shows", "Podcasts"],
 ];
+// The pages that choose what goes on the player, and their lists.
+const LISTS = { music: ["playlists", "artists", "genres", "albums"], books: ["books"], shows: ["shows"] };
+const PAGES = ["summary", ...Object.keys(LISTS), "changes"];
+const pageKinds = () => KINDS.filter(([k]) => LISTS[S.page]?.includes(k));
 const REASONS = {
   "whole album chosen": "its album is chosen",
   "artist chosen": "its artist is chosen",
   starred: "starred",
   "genre chosen": "its genre is chosen",
   "tracks chosen": "songs chosen",
+  "audiobook chosen": "the book is chosen",
+  "podcast chosen": "the podcast is chosen",
   playlists: "in a chosen playlist",
+};
+const NO_LIBRARY = {
+  books: "No audiobooks. Add a library named Audiobooks in Navidrome.",
+  shows: "No podcasts. Add a library named Podcasts in Navidrome.",
 };
 const PAGE_SIZE = 200;
 
@@ -337,7 +349,7 @@ async function saveSelection() {
   S.saves--;
   if (failed) S.touched.clear();
   if (failed || (S.detail?.phase === "ready" && !planCurrent())) return loadDetail();
-  if (S.page === "music") for (const [k] of KINDS) loadLib(k);
+  for (const [k] of pageKinds()) loadLib(k);
   renderLive();
 }
 
@@ -354,6 +366,12 @@ function toggleItem(kind, item, on) {
   if (kind === "artists") return changeSelection("artists", toggle(sel.artists, item.id, on), { [item.id]: item.name });
   if (kind === "albums")
     return changeSelection("albums", toggle(sel.albums, item.id, on), { [item.id]: `${item.artist} - ${item.name}` });
+  if (kind === "books")
+    return changeSelection("books", toggle(sel.books, item.id, on), { [item.id]: `${item.artist} - ${item.album || item.name}` });
+  if (kind === "shows") {
+    const rest = (sel.shows || []).filter((i) => i !== item.id && !(item.chosen_as || []).includes(i));
+    return changeSelection("shows", on ? [...rest, item.id] : rest);
+  }
   if (kind === "genres") {
     const rest = (sel.genres || []).filter((g) => !(item.chosen_as || []).includes(g) && g !== item.name);
     return changeSelection("genres", on ? [...rest, item.name] : rest);
@@ -393,7 +411,7 @@ function render() {
   } else if (!p) {
     renderNoPlayer();
   }
-  for (const id of ["summary", "music", "changes"]) $(`#page-${id}`).hidden = !p || S.page !== id;
+  for (const id of PAGES) $(`#page-${id}`).hidden = !p || S.page !== id;
   $("#check").hidden = !p;
   if (!p) {
     setLcd(hasServer ? "Plug in your player" : "Add your Navidrome server to start", "");
@@ -410,7 +428,7 @@ function render() {
     .join(", ");
   $$(".tab[data-page], .tabbar button").forEach((t) => t.setAttribute("aria-selected", t.dataset.page === S.page));
   renderSummary();
-  if (S.page === "music") renderMusic();
+  if (LISTS[S.page]) renderMusic();
   renderChanges($("#page-changes"));
   if (document.body.classList.contains("drawer-open")) renderChanges($("#drawerChanges"));
   renderLive();
@@ -420,7 +438,7 @@ function renderLive() {
   renderLcd();
   renderFoot();
   const lock = busy();
-  $$("#page-music input, #page-summary input, .chip button, #patternForm button").forEach((el) => (el.disabled = lock));
+  $$(".page:not(#page-empty) input, .chip button, #patternForm button").forEach((el) => (el.disabled = lock));
 }
 
 function renderSource() {
@@ -584,6 +602,10 @@ function renderSummary() {
       <label class="opt"><input type="checkbox" data-option="covers"${opts.covers ? " checked" : ""}><span>Add album covers<small>A cover.jpg in each album folder, for Rockbox's album art.</small></span></label>
       <label class="opt"><input type="checkbox" data-option="convert"${opts.convert ? " checked" : ""}><span>Convert lossless files to MP3<small>FLAC and other lossless files are copied as MP3: about a fifth of the space, and easier on the battery. Navidrome converts them, so the first sync takes longer. Files that are already MP3 or AAC are copied as they are.</small></span></label>
       ${convertOptions(opts)}
+      <label class="subopt"><span>Podcast episodes<small>The newest ones of each chosen podcast. Older ones leave the player as new ones arrive.</small></span>
+        <select data-option-select="episodes">${[1, 3, 5, 10, 20, 0]
+          .map((k) => `<option value="${k}"${opts.episodes === k ? " selected" : ""}>${k ? `Newest ${k}` : "All"}</option>`)
+          .join("")}</select></label>
       <label class="opt"><input type="checkbox" data-option="remove_gone"${opts.remove_gone ? " checked" : ""}><span>Remove songs the server no longer has<small>Off: they stay on the player.</small></span></label>
       <p>${
         S.renaming
@@ -609,7 +631,13 @@ function renderSummary() {
 
 function nothingChosen(sel) {
   if (!sel) return false;
-  return !sel.starred && !["names", "patterns", "albums", "tracks", "artists", "genres"].some((k) => (sel[k] || []).length);
+  return !sel.starred && !["names", "patterns", "albums", "tracks", "artists", "genres", "books", "shows"].some((k) => (sel[k] || []).length);
+}
+
+// A podcast is usually its own artist: "Show - Show" is just "Show".
+function showName(label = "") {
+  const half = label.slice(0, (label.length - 3) / 2);
+  return label === `${half} - ${half}` ? half : label;
 }
 
 function chipsHtml() {
@@ -623,6 +651,8 @@ function chipsHtml() {
   for (const a of sel.artists || []) chips.push([labels[a] || a, "artist", `artists:${a}`]);
   for (const g of sel.genres || []) chips.push([g, "genre", `genres:${g}`]);
   for (const a of sel.albums || []) chips.push([labels[a] || a, "album", `albums:${a}`]);
+  for (const b of sel.books || []) chips.push([labels[b] || b, "audiobook", `books:${b}`]);
+  for (const s of sel.shows || []) chips.push([showName(labels[s]) || S.lib.shows?.find?.((x) => x.id === s)?.name || s, "podcast", `shows:${s}`]);
   for (const t of sel.tracks || []) chips.push([labels[t] || t, "song", `tracks:${t}`]);
   if (!chips.length) return '<span class="muted">Nothing yet. Choose music on the Music page.</span>';
   return chips
@@ -637,10 +667,10 @@ function chipsHtml() {
 
 function renderMusic() {
   const p = player();
-  const page = $("#page-music");
+  const page = $(`#page-${S.page}`);
   if (!p.connected) {
     delete page.dataset.shown;
-    page.innerHTML = `<p class="muted">Plug in ${esc(p.name)} to choose its music. The choices are kept on the player.</p>`;
+    page.innerHTML = `<p class="muted">Plug in ${esc(p.name)} to choose what goes on it. The choices are kept on the player.</p>`;
     return;
   }
   const sel = selection() || {};
@@ -648,15 +678,18 @@ function renderMusic() {
     page.dataset.shown = p.id;
     page.innerHTML = musicShell();
   }
-  $("#starredText").textContent = pl_starred();
-  $("#starredSwitch").checked = !!sel.starred;
+  if (S.page === "music") {
+    $("#starredText").textContent = pl_starred();
+    $("#starredSwitch").checked = !!sel.starred;
+  }
   $$("[data-segment]", page).forEach((b) => b.setAttribute("aria-pressed", b.dataset.segment === S.segment));
-  $$("[data-pane]", page).forEach((el) => el.classList.toggle("current", el.dataset.pane === S.segment));
-  for (const [k] of KINDS) loadLib(k);
+  $$("[data-pane]", page).forEach((el) => el.classList.toggle("current", S.page !== "music" || el.dataset.pane === S.segment));
+  for (const [k] of pageKinds()) loadLib(k);
   renderMusicRows();
 }
 
 function musicShell() {
+  if (S.page !== "music") return `<div class="panes single">${panesHtml()}</div>`;
   return `
     <div class="starred">
       <span class="star" aria-hidden="true">★</span>
@@ -664,18 +697,24 @@ function musicShell() {
       <label class="switch"><input type="checkbox" id="starredSwitch" aria-label="Sync starred"><span></span></label>
     </div>
     <div class="segments" role="group" aria-label="Show">
-      ${KINDS.map(([k, t]) => `<button data-segment="${k}">${t}</button>`).join("")}
+      ${pageKinds().map(([k, t]) => `<button data-segment="${k}">${t}</button>`).join("")}
     </div>
     <div class="panes">
-      ${KINDS.map(
+      ${panesHtml()}
+    </div>`;
+}
+
+function panesHtml() {
+  return pageKinds()
+    .map(
         ([k, t]) => `<section class="pane" data-pane="${k}" aria-label="${t}">
           <header><h3>${t}</h3><span class="num" data-count="${k}"></span></header>
           <input class="search" type="search" placeholder="Search ${t.toLowerCase()}" data-search="${k}" value="${esc(S.libQuery[k] || "")}" aria-label="Search ${t.toLowerCase()}">
           ${k === "playlists" ? patternHtml : ""}
           <div class="list" data-list="${k}"><p class="empty">Loading</p></div>
         </section>`,
-      ).join("")}
-    </div>`;
+    )
+    .join("");
 }
 
 const patternHtml = `<div class="patterns">
@@ -756,9 +795,9 @@ async function loadLib(kind) {
 }
 
 function renderMusicRows(only) {
-  if (S.page !== "music" || !player()?.connected) return;
+  if (!LISTS[S.page] || !player()?.connected) return;
   if (!only || only === "playlists") renderPatterns();
-  for (const [kind] of KINDS) {
+  for (const [kind] of pageKinds()) {
     if (only && only !== kind) continue;
     const list = $(`[data-list="${kind}"]`);
     if (!list) continue;
@@ -780,7 +819,7 @@ function renderMusicRows(only) {
     const matches = q ? items.filter((i) => `${i.name} ${i.artist || ""}`.toLowerCase().includes(q)) : items;
     const shown = S.libShown[kind] || PAGE_SIZE;
     if (!matches.length) {
-      list.innerHTML = `<p class="empty">${q ? "Nothing matches" : `No ${kind} on the server`}</p>`;
+      list.innerHTML = `<p class="empty">${q ? "Nothing matches" : NO_LIBRARY[kind] || `No ${kind} on the server`}</p>`;
       continue;
     }
     morph(
@@ -797,6 +836,11 @@ function refreshChosen(kind, it, sel, patterns) {
     it.chosen = (sel.albums || []).includes(it.id);
     const tracks = S.albumTracks[it.id];
     if (tracks) it.chosen_tracks = tracks.filter((t) => (sel.tracks || []).includes(t.id)).length;
+  } else if (kind === "books") {
+    it.chosen = (sel.books || []).includes(it.id);
+  } else if (kind === "shows") {
+    const ids = sel.shows || [];
+    it.chosen = ids.includes(it.id) || (it.chosen_as || []).some((i) => ids.includes(i));
   } else if (kind === "playlists") {
     it.chosen = (sel.names || []).includes(it.name);
     it.by_pattern = !it.chosen && patterns.some((matches) => matches(it.name));
@@ -820,6 +864,11 @@ function rowHtml(kind, it) {
   if (kind === "playlists") meta = plural(it.tracks, "song");
   if (kind === "artists") meta = plural(it.albums, "album");
   if (kind === "genres") meta = plural(it.tracks, "song");
+  if (kind === "books") {
+    meta = fmtDuration(it.duration);
+    sub = [it.artist, s.note].filter(Boolean).join(" · ");
+  }
+  if (kind === "shows") meta = plural(it.tracks, "episode");
   if (kind === "albums") {
     meta = it.chosen_tracks && !it.chosen ? `${it.chosen_tracks} of ${it.tracks} songs` : it.year || "";
     sub = [`${it.artist}`, s.note].filter(Boolean).join(" · ");
@@ -1113,7 +1162,7 @@ function showSignIn() {
   $("#devhead").hidden = true;
   $("#foot").hidden = true;
   $("#tabbar").hidden = true;
-  for (const id of ["summary", "music", "changes"]) $(`#page-${id}`).hidden = true;
+  for (const id of PAGES) $(`#page-${id}`).hidden = true;
   const page = $("#page-empty");
   page.hidden = false;
   page.dataset.view = "sign-in";

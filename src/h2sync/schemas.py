@@ -20,6 +20,8 @@ class SelectionIn(BaseModel):
     tracks: list[str] | None = None
     artists: list[str] | None = None
     genres: list[str] | None = None
+    books: list[str] | None = None
+    shows: list[str] | None = None
     starred: bool | None = None
     labels: dict[str, str] | None = None
 
@@ -33,6 +35,7 @@ class OptionsIn(BaseModel):
     convert: bool | None = None
     convert_bitrate: Literal[128, 192, 256, 320] | None = None
     convert_existing: bool | None = None
+    episodes: Literal[0, 1, 3, 5, 10, 20] | None = None
     auto_sync: bool | None = None
 
 

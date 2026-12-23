@@ -29,6 +29,7 @@ from h2sync.services.common import (
     write_json,
 )
 from h2sync.services.songs import album_artist
+from h2sync.services.spoken import BOOK, PODCAST
 
 # FAT32/exFAT reject these; Rockbox playlists treat a leading '#' as a comment.
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -50,6 +51,10 @@ def safe_part(value, fallback: str, limit: int = 80) -> str:
 def album_dir(cfg: dict, song: dict) -> str:
     artist = safe_part(album_artist(song), "Unknown Artist")
     album = safe_part(song.get("album"), "Unknown Album", 70)
+    if song.get("section") == PODCAST:
+        return f"{cfg['podcasts_dir']}/{album}"
+    if song.get("section") == BOOK:
+        return f"{cfg['books_dir']}/{artist}/{album}"
     if song.get("year"):
         album = f"{album} ({song['year']})"
     return f"{cfg['music_dir']}/{artist}/{album}"

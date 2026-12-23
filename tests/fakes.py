@@ -14,7 +14,18 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 60
 
 
 def song(
-    sid, title, album_id, album, artists, genres=(), genre_field=None, year=2000, track=1, suffix="mp3", duration=200
+    sid,
+    title,
+    album_id,
+    album,
+    artists,
+    genres=(),
+    genre_field=None,
+    year=2000,
+    track=1,
+    suffix="mp3",
+    duration=200,
+    section=None,
 ):
     """artists: [(id, name)] album artists; the first is the main one."""
     s = {
@@ -31,6 +42,8 @@ def song(
         "size": duration * 125_000 if suffix == "flac" else 1000 + sum(map(ord, sid)) * 7 + len(sid),
         "duration": duration,
     }
+    if section:
+        s["section"] = section
     if genres:
         s["genres"] = [{"name": g} for g in genres]
     if genre_field is not None:
@@ -153,6 +166,7 @@ class NavidromeHandler:
         """token None: any token for the user is accepted (a real login with a random salt)."""
         self.fake = fake
         self.login = (user, token, salt)
+        self.folders: dict[str, tuple[str, str | None]] = {"1": ("Music Library", None)}
         self.requests: list[tuple[str, dict[str, list[str]]]] = []
 
     @staticmethod
@@ -190,7 +204,14 @@ class NavidromeHandler:
             return self.ok({"starred2": f.starred()})
         if endpoint == "search3":
             offset, count = int(one.get("songOffset", 0)), int(one.get("songCount", 20))
-            return self.ok({"searchResult3": {"song": f.all_songs()[offset : offset + count]}})
+            found = f.all_songs()
+            if self.folders and one.get("musicFolderId"):
+                found = [s for s in found if s.get("section") == self.folders[one["musicFolderId"]][1]]
+            found = [{k: v for k, v in s.items() if k != "section"} for s in found]
+            return self.ok({"searchResult3": {"song": found[offset : offset + count]}})
+        if endpoint == "getMusicFolders":
+            folders = [{"id": int(i), "name": name} for i, (name, _) in self.folders.items()]
+            return self.ok({"musicFolders": {"musicFolder": folders}})
         if endpoint == "scrobble":
             f.scrobble(list(zip(args.get("id", []), map(int, args.get("time", [])), strict=True)))
             return self.ok()

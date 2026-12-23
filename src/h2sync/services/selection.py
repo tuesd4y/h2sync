@@ -38,8 +38,8 @@ def save_device_settings(device: Path, data: dict) -> None:
     write_json(device / DEVICE_SETTINGS_REL, data, durable=True)
 
 
-SELECTION_KEYS = ("names", "patterns", "albums", "tracks", "artists", "genres")
-LABELLED_KEYS = ("albums", "tracks", "artists")
+SELECTION_KEYS = ("names", "patterns", "albums", "tracks", "artists", "genres", "books", "shows")
+LABELLED_KEYS = ("albums", "tracks", "artists", "books", "shows")
 STARRED_PLAYLIST = "Starred"
 
 

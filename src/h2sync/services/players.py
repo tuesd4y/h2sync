@@ -37,6 +37,7 @@ CARD_OPTIONS = (
     "convert",
     "convert_bitrate",
     "convert_existing",
+    "episodes",
 )
 
 

@@ -43,10 +43,14 @@
         <div class="tabs" role="tablist">
           <button class="tab" role="tab" data-page="summary" aria-selected="true">Summary</button>
           <button class="tab" role="tab" data-page="music" aria-selected="false">Music</button>
+          <button class="tab" role="tab" data-page="books" aria-selected="false">Audiobooks</button>
+          <button class="tab" role="tab" data-page="shows" aria-selected="false">Podcasts</button>
         </div>
       </div>
       <section class="page" id="page-summary" role="tabpanel"></section>
       <section class="page" id="page-music" role="tabpanel" hidden></section>
+      <section class="page" id="page-books" role="tabpanel" hidden></section>
+      <section class="page" id="page-shows" role="tabpanel" hidden></section>
       <section class="page" id="page-changes" role="tabpanel" hidden></section>
       <section class="empty-page" id="page-empty" hidden></section>
     </main>
@@ -67,6 +71,8 @@
   <nav class="tabbar" id="tabbar" role="tablist" hidden>
     <button role="tab" data-page="summary" aria-selected="true">Summary</button>
     <button role="tab" data-page="music" aria-selected="false">Music</button>
+    <button role="tab" data-page="books" aria-selected="false">Audiobooks</button>
+    <button role="tab" data-page="shows" aria-selected="false">Podcasts</button>
     <button role="tab" data-page="changes" aria-selected="false">Changes</button>
   </nav>
 </div>

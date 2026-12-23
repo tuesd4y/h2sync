@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from h2sync.services.common import API_VERSION, CHUNK_SIZE, CLIENT_NAME, LIBRARY_PAGE, SyncError
+from h2sync.services.spoken import section_of_library
 
 CALL_TIMEOUT = httpx.Timeout(60.0)
 STREAM_TIMEOUT = httpx.Timeout(120.0, connect=30.0)
@@ -91,7 +92,26 @@ class Subsonic:
     def genres(self) -> list[dict]:
         return self.call("getGenres").get("genres", {}).get("genre", [])
 
+    def music_folders(self) -> list[dict]:
+        return self.call("getMusicFolders").get("musicFolders", {}).get("musicFolder", [])
+
     def all_songs(self) -> list[dict]:
+        """Every song, with "section" set on the ones in an audiobook or podcast library."""
+        songs = self._songs()
+        folders = self.music_folders()
+        for folder in folders:
+            section = section_of_library(folder.get("name") or "")
+            if not section:
+                continue
+            ids = {s["id"] for s in self._songs(str(folder["id"]))}
+            if len(folders) > 1 and len(ids) >= len(songs):
+                continue  # a server that ignores musicFolderId answers with everything
+            for s in songs:
+                if s["id"] in ids:
+                    s["section"] = section
+        return songs
+
+    def _songs(self, folder: str | None = None) -> list[dict]:
         songs: list[dict] = []
         offset = 0
         while True:
@@ -104,6 +124,7 @@ class Subsonic:
                         ("songOffset", str(offset)),
                         ("artistCount", "0"),
                         ("albumCount", "0"),
+                        *([("musicFolderId", folder)] if folder else []),
                     ],
                 )
                 .get("searchResult3", {})

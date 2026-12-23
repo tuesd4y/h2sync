@@ -19,7 +19,7 @@ ROCKBOX_DIR = ".rockbox"
 # the lastfm_scrobbler plugin. playback_old.log is the plugin's archive of plays
 # it already exported, so it is not read.
 LOG_PATTERN = re.compile(r"^playback(_\d{4})?\.log$")
-AUDIO_EXTS = {"flac", "mp3", "m4a", "ogg", "opus", "wav", "aac", "ape", "wv", "aiff", "aif", "wma", "mpc"}
+AUDIO_EXTS = {"flac", "mp3", "m4a", "m4b", "ogg", "opus", "wav", "aac", "ape", "wv", "aiff", "aif", "wma", "mpc"}
 COMPANION_EXTS = {"jpg", "jpeg", "png", "bmp", "cue", "log", "txt", "nfo"}
 SKIP_DIRS = {
     ".rockbox",
@@ -47,6 +47,9 @@ NO_WINDOW = 0x08000000  # Windows CREATE_NO_WINDOW: no console flash from python
 DEVICE_DEFAULTS = {
     "music_dir": "Music",
     "playlist_dir": "Playlists",
+    "books_dir": "Audiobooks",
+    "podcasts_dir": "Podcasts",
+    "episodes": 5,  # newest episodes kept per chosen podcast, 0 for all
     "organize": True,
     "covers": True,
     "device_clock": "local",
@@ -61,6 +64,7 @@ DEVICE_DEFAULTS = {
     "player_name": None,  # shown name, default: the volume label
     # server key -> {"names": [...], "patterns": [...], "albums": [album ids], "tracks": [song ids],
     #                "artists": [artist ids], "genres": [genre names], "starred": bool,
+    #                "books": [album ids], "shows": [album ids of podcasts],
     #                "labels": {album, song or artist id: "Artist - Album" / "Artist - Title" / "Artist"}}
     "playlists": {},
     "last_server": None,  # server key whose choices were saved last

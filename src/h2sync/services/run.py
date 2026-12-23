@@ -54,6 +54,7 @@ from h2sync.services.formatting import fmt_bytes
 from h2sync.services.scrobble import parse_playback_logs, to_utc_epoch
 from h2sync.services.selection import STARRED_PLAYLIST, read_device_playlist, renamed_playlist, save_selection, selected
 from h2sync.services.songs import album_artist_ids, album_label, label_key, song_genres, song_label
+from h2sync.services.spoken import PODCAST, kept_episodes, music_only, show_key
 from h2sync.services.subsonic import Subsonic
 
 T = TypeVar("T")
@@ -283,6 +284,7 @@ class Run:
         # again through a re-identified file or by its saved name.
         sel = cfg["selection"]
         labels = {k: label_key(v) for k, v in sel.get("labels", {}).items()}
+        music = music_only(library)
         album_names = {s_.get("albumId"): album_label(s_) for s_ in library}
         by_album_label = collections.defaultdict(set)
         by_song_label = collections.defaultdict(set)
@@ -303,14 +305,18 @@ class Run:
 
         album_hits = {a: refind(a, album_names.keys(), by_album_label) for a in sel["albums"]}
         track_hits = {t: refind(t, by_id.keys(), by_song_label) for t in sel["tracks"]}
+        book_hits = {b: refind(b, album_names.keys(), by_album_label) for b in sel["books"]}
+        show_hits = {s: refind(s, album_names.keys(), by_album_label) for s in sel["shows"]}
         whole = {a for a in album_hits.values() if a}
+        books = {b for b in book_hits.values() if b}
+        shows = {s for s in show_hits.values() if s}
         track_picks = {t for t in track_hits.values() if t}
 
         # An artist brings every album it is an album artist of, kept whole,
         # so albums added later come along too.
         artist_albums: dict[str, set[str]] = collections.defaultdict(set)
         artist_names: dict[str, str] = {}
-        for s_ in library:
+        for s_ in music:
             for aid, name in album_artist_ids(s_):
                 if s_.get("albumId"):
                     artist_albums[aid].add(s_["albumId"])
@@ -350,20 +356,27 @@ class Run:
         # A genre brings every track tagged with it, not whole albums.
         chosen_genres = {label_key(g): g for g in sel["genres"]}
         genre_ids: dict[str, list[str]] = {g: [] for g in chosen_genres}
-        for s_ in library:
+        for s_ in music:
             for g in song_genres(s_) & chosen_genres.keys():
                 genre_ids[g].append(s_["id"])
         genre_songs = {sid for ids in genre_ids.values() for sid in ids}
 
-        lost_picks = [
-            sel.get("labels", {}).get(k, k) for k, v in (album_hits | track_hits | artist_hits).items() if not v
-        ]
+        # A podcast brings its newest episodes; older ones leave as new ones come.
+        show_keys = {label_key(album_names[s]) for s in shows}
+        by_show: dict[str, list[dict]] = collections.defaultdict(list)
+        for s_ in library:
+            if s_.get("section") == PODCAST and show_key(s_) in show_keys:
+                by_show[show_key(s_)].append(s_)
+        episodes = {s["id"] for group in by_show.values() for s in kept_episodes(group, cfg["episodes"])}
+
+        hits = album_hits | track_hits | artist_hits | book_hits | show_hits
+        lost_picks = [sel.get("labels", {}).get(k, k) for k, v in hits.items() if not v]
         lost_picks += [chosen_genres[g] for g, ids in genre_ids.items() if not ids]
         missing_picks = len(lost_picks)
         # The names of the picks as this server has them, saved with the
         # selection so a later server change can find them again.
         pick_labels = (
-            {a: album_names[a] for a in whole}
+            {a: album_names[a] for a in whole | books | shows}
             | {t: song_label(by_id[t]) for t in track_picks}
             | {a: artist_names[a] for a in found_artists}
         )
@@ -374,7 +387,11 @@ class Run:
             album = s_.get("albumId")
             if album in whole:
                 pick_why[s_["id"]].add("whole album chosen")
-            if album in artist_whole:
+            if album in books:
+                pick_why[s_["id"]].add("audiobook chosen")
+            if s_["id"] in episodes:
+                pick_why[s_["id"]].add("podcast chosen")
+            if album in artist_whole and not s_.get("section"):
                 pick_why[s_["id"]].add("artist chosen")
             if album in starred_whole:
                 pick_why[s_["id"]].add("starred")
@@ -516,7 +533,7 @@ class Run:
             }
 
         artists = [
-            pick_summary(artist_names[a], [s["id"] for s in library if s.get("albumId") in artist_albums[a]])
+            pick_summary(artist_names[a], [s["id"] for s in music if s.get("albumId") in artist_albums[a]])
             for a in found_artists
         ]
         genres = [pick_summary(name, genre_ids[g]) for g, name in chosen_genres.items()]
@@ -540,7 +557,7 @@ class Run:
             for rel, _ in copies:
                 path_to_id[fold(rel)] = sid
         ledger = read_ledger(device)
-        scrobbles, skipped_short, already, unknown = [], 0, 0, []
+        scrobbles, skipped_short, skipped_spoken, already, unknown = [], 0, 0, 0, []
         for ts, elapsed_ms, length_ms, raw in entries:
             if length_ms <= 0 or (
                 elapsed_ms < length_ms * cfg["min_play_fraction"] and elapsed_ms < cfg["min_play_seconds"] * 1000
@@ -555,6 +572,9 @@ class Run:
             sid = path_to_id.get(fold(rel))
             if not sid or sid not in by_id:
                 unknown.append(rel)
+                continue
+            if by_id[sid].get("section"):
+                skipped_spoken += 1
                 continue
             utc = to_utc_epoch(ts, cfg["device_clock"])
             scrobbles.append(
@@ -602,6 +622,7 @@ class Run:
             "listed_tracks": listed_tracks,
             "convert": {"convert": cfg.get("convert"), "convert_bitrate": cfg.get("convert_bitrate")},
             "staying_sizes": staying_sizes,
+            "episodes": cfg["episodes"],
         }
         synced = sum(1 for e in layout.values() if e["origin"] == "sync")
         plan = {
@@ -666,6 +687,7 @@ class Run:
                 "pending": len(scrobbles),
                 "already": already,
                 "short": skipped_short,
+                "spoken": skipped_spoken,
                 "unknown": len(unknown),
                 "logging": bool(log_files),
                 "enabled": bool(cfg["scrobble"]),
@@ -760,6 +782,8 @@ class Run:
             g["why"] |= pick_why.get(sid, set())
         order = [
             "whole album chosen",
+            "audiobook chosen",
+            "podcast chosen",
             "artist chosen",
             "starred",
             "genre chosen",
@@ -884,6 +908,8 @@ class Run:
                 albums=[ids.get(a, a) for a in sel["albums"]],
                 tracks=[ids.get(t, t) for t in sel["tracks"]],
                 artists=[ids.get(a, a) for a in sel["artists"]],
+                books=[ids.get(b, b) for b in sel["books"]],
+                shows=[ids.get(s, s) for s in sel["shows"]],
             )
         for sid, rel in p["adopt"].items():
             manifest["songs"][sid] = {**p["layout"][sid], "path": rel}
@@ -1042,9 +1068,12 @@ class Run:
         t["current"] = None
         push(force=True)
 
+    def _roots(self) -> set[str]:
+        return {self.cfg[k] for k in ("music_dir", "books_dir", "podcasts_dir")}
+
     def _sweep_parts(self) -> None:
         """Remove partial files a killed run left behind."""
-        for rel in (self.cfg["music_dir"], *LEGACY_DIRS):
+        for rel in (*self._roots(), *LEGACY_DIRS):
             root = self.device / rel
             if root.is_dir():
                 for f in root.rglob("*"):
@@ -1128,7 +1157,7 @@ class Run:
                 move_companions(dup.parent, (self.device / keep["path"]).parent)
         if result["deleted"]:
             self.log(f"Deleted {result['deleted']} files no longer needed", "ok")
-        roots = {self.cfg["music_dir"], *LEGACY_DIRS}
+        roots = {*self._roots(), *LEGACY_DIRS}
         roots |= {Path(m["from"]).parts[0] for m in p["moves"] if len(Path(m["from"]).parts) > 1}
         prune_empty_dirs(self.device, roots, keep={self.cfg["music_dir"]})
 

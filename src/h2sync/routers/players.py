@@ -172,7 +172,14 @@ def library_list(pid: str, kind: str, state: StateDep) -> list[dict]:
         plan = player.run.state.get("plan") if player.run else None
         return library.playlists(state.players.api().playlists(), plan, ctx)
     songs = songs_for(state, player)
-    return {"artists": library.artists, "genres": library.genres, "albums": library.albums}[kind](songs, ctx)
+    lists = {
+        "artists": library.artists,
+        "genres": library.genres,
+        "albums": library.albums,
+        "books": library.books,
+        "shows": library.shows,
+    }
+    return lists[kind](songs, ctx)
 
 
 @router.get("/{pid}/library/albums/{album_id}")
