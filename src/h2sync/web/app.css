@@ -182,12 +182,18 @@ button, input, select { font: inherit; color: inherit; }
 
 .segments { display: none; }
 .panes { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-.pane { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; display: grid; grid-template-rows: auto auto 1fr; height: 380px; overflow: hidden; }
+.pane { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; display: flex; flex-direction: column; height: 380px; overflow: hidden; }
 .pane header { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px 6px; }
 .pane h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .pane header span { color: var(--muted); }
 .pane .search { margin: 0 14px 8px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--rule); background: var(--panel); }
-.list { overflow: auto; border-top: 1px solid var(--rule); }
+.patterns { margin: 0 14px 8px; }
+.patterns form { display: flex; gap: 6px; }
+.patterns input { flex: 1; min-width: 0; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--rule); background: var(--panel); }
+.patterns p { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.patterns p:empty, .patterns .chosen:empty { display: none; }
+.patterns .chosen { margin-top: 6px; }
+.list { flex: 1; min-height: 0; overflow: auto; border-top: 1px solid var(--rule); }
 .list .empty { padding: 14px; color: var(--muted); }
 .list .more { display: block; width: 100%; padding: 8px; border: 0; background: none; color: var(--accent); cursor: pointer; }
 .row {
@@ -295,9 +301,10 @@ dialog h2 { margin: 0 0 6px; font-size: 17px; }
   .facts dt { margin-top: 8px; font-size: 12px; }
   .panes { grid-template-columns: 1fr; }
   .pane { display: none; height: auto; max-height: none; }
-  .pane.current { display: grid; }
+  .pane.current { display: flex; }
   .pane .list { max-height: none; }
   .pane header { display: none; }
+  .pane .search { margin-top: 12px; }
   .segments { display: flex; gap: 0; margin-bottom: 10px; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
   .segments button { flex: 1; border: 0; padding: 8px 4px; background: var(--surface); cursor: pointer; }
   .segments button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }

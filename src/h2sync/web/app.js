@@ -45,7 +45,10 @@ const S = {
   libShown: {},
   albumTracks: {},
   openAlbums: new Set(),
+  planRun: null, // the run whose plan is shown; the next one may still be worked out
   pending: null,
+  saves: 0,
+  touched: new Set(),
   saveTimer: null,
   drawerTab: "Copy",
   removeGone: false,
@@ -54,6 +57,59 @@ const S = {
 };
 
 // ---------------------------------------------------------------- helpers
+
+// Makes the children of el match html, changing only what differs, so scroll
+// position, focus and typed text stay.
+function morph(el, html) {
+  const next = document.createElement(el.tagName);
+  next.innerHTML = html;
+  morphChildren(el, next);
+}
+
+function morphChildren(from, to) {
+  const old = [...from.childNodes];
+  const wanted = [...to.childNodes];
+  wanted.forEach((b, i) => {
+    const a = old[i];
+    if (!a) return from.append(b);
+    if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName || a.id !== b.id) return a.replaceWith(b);
+    if (a.nodeType !== Node.ELEMENT_NODE) {
+      if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+      return;
+    }
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    morphChildren(a, b);
+    if (a.nodeName === "INPUT" && a.type === "checkbox") a.checked = b.checked;
+    if (a.nodeName === "OPTION") a.selected = b.selected;
+  });
+  old.slice(wanted.length).forEach((n) => n.remove());
+}
+
+// The server's matching (Python's fnmatchcase): * ? [abc] [!abc], case matters.
+function globMatcher(pattern) {
+  let re = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "*") re += ".*";
+    else if (c === "?") re += ".";
+    else if (c === "[") {
+      const from = i + (pattern[i + 1] === "!" ? 2 : 1);
+      const end = pattern.indexOf("]", from + 1);
+      if (end < 0) re += "\\[";
+      else {
+        re += `[${from > i + 1 ? "^" : ""}${pattern.slice(from, end).replace(/[\\\]\[^]/g, "\\$&")}]`;
+        i = end;
+      }
+    } else re += c.replace(/[\\^$.|?*+()[\]{}/]/g, "\\$&");
+  }
+  try {
+    const compiled = new RegExp(`^${re}$`, "su");
+    return (name) => compiled.test(name);
+  } catch {
+    return () => false; // e.g. the range [z-a], which matches nothing
+  }
+}
 
 function fmtBytes(n) {
   n = Number(n) || 0;
@@ -175,6 +231,8 @@ function selectPlayer(pid) {
   S.lib = {};
   S.libKey = {};
   S.albumTracks = {};
+  S.planRun = null;
+  S.touched.clear();
   S.openAlbums.clear();
   S.removeGone = false;
   if (S.events) S.events.close();
@@ -189,11 +247,16 @@ async function loadDetail() {
   try {
     const detail = await api(`/api/players/${encodeURIComponent(S.pid)}`);
     if (load !== S.loads) return; // a later request has newer details
-    if (S.pending && S.detail?.selection) detail.selection = S.detail.selection;
+    if (unsaved() && S.detail?.selection) detail.selection = S.detail.selection;
+    if (detail.state?.plan) S.planRun = detail.run_id;
+    else if (detail.state && detail.phase === "planning") {
+      detail.state.plan = plan();
+      detail.notes = S.detail?.notes || [];
+    }
     S.detail = detail;
     // Live events are compared with the plan shown, also when the first
     // event came before these details did.
-    S.lastLiveKey = liveKey({ run_id: detail.run_id, has_plan: !!detail.state?.plan });
+    S.lastLiveKey = liveKey({ run_id: detail.run_id, has_plan: !!detail.state?.plan && planCurrent() });
   } catch (e) {
     if (load === S.loads) toast(e.message);
     return;
@@ -211,14 +274,16 @@ function onLive(live) {
   const key = liveKey(live);
   const changed = S.lastLiveKey !== undefined && key !== S.lastLiveKey;
   S.lastLiveKey = key;
+  // A change of choices is worked out again: what's shown stays until then.
+  const updating = live.phase === "planning" && ["planning", "ready"].includes(S.detail.phase);
   const ended = live.phase !== S.detail.phase && ["done", "cancelled", "error"].includes(live.phase);
   S.detail.phase = live.phase;
   S.detail.connected = live.connected;
   if (changed) S.detail.run_id = live.run_id;
-  if (live.state) S.detail.state = { ...live.state, plan: changed ? null : S.detail.state?.plan ?? null };
+  if (live.state) S.detail.state = { ...live.state, plan: changed && !updating && !live.has_plan ? null : plan() };
   // After a sync, check the card again so the lists and space show what's on it now.
   if (ended && live.phase === "done" && live.connected) planAgain();
-  if (changed || ended || (live.has_plan && !S.detail.state?.plan)) return loadDetail();
+  if (ended || (changed && !updating) || (live.has_plan && !planCurrent())) return loadDetail();
   renderLive();
 }
 
@@ -232,6 +297,10 @@ async function planAgain() {
 }
 
 // ---------------------------------------------------------------- choices
+
+// The plan shown is the newest one, and no choice made since is missing from it.
+const planCurrent = () => !!plan() && S.planRun === S.detail.run_id;
+const unsaved = () => !!S.pending || S.saves > 0;
 
 function selection() {
   return S.detail?.selection;
@@ -248,19 +317,28 @@ function changeSelection(key, value, labels) {
   S.saveTimer = setTimeout(saveSelection, 600);
   renderSummary();
   renderMusicRows();
+  renderLive();
 }
 
 async function saveSelection() {
   const body = S.pending;
   S.pending = null;
   if (!body || !S.pid) return;
+  const pid = S.pid;
+  let failed = false;
+  S.saves++;
   try {
-    const saved = await api(`/api/players/${encodeURIComponent(S.pid)}/selection`, { method: "PUT", body });
-    if (!S.pending && S.detail) S.detail.selection = saved;
+    const saved = await api(`/api/players/${encodeURIComponent(pid)}/selection`, { method: "PUT", body });
+    if (!S.pending && S.saves === 1 && S.pid === pid && S.detail) S.detail.selection = saved;
   } catch (e) {
     toast(e.message);
-    loadDetail();
+    failed = true;
   }
+  S.saves--;
+  if (failed) S.touched.clear();
+  if (failed || (S.detail?.phase === "ready" && !planCurrent())) return loadDetail();
+  if (S.page === "music") for (const [k] of KINDS) loadLib(k);
+  renderLive();
 }
 
 function toggle(list, id, on) {
@@ -271,6 +349,7 @@ function toggle(list, id, on) {
 
 function toggleItem(kind, item, on) {
   const sel = selection();
+  S.touched.add(`${kind}:${item.id}`);
   if (kind === "playlists") return changeSelection("names", toggle(sel.names, item.name, on));
   if (kind === "artists") return changeSelection("artists", toggle(sel.artists, item.id, on), { [item.id]: item.name });
   if (kind === "albums")
@@ -282,13 +361,15 @@ function toggleItem(kind, item, on) {
 }
 
 function toggleTrack(track, on) {
+  S.touched.add(`tracks:${track.id}`);
   changeSelection("tracks", toggle(selection().tracks, track.id, on), { [track.id]: track.label });
 }
 
-function rowState(item) {
+function rowState(kind, item) {
   const why = (item.reasons || []).map((r) => REASONS[r] || r).join(", ");
   if (item.chosen) return { checked: true, implied: false, note: "" };
   if (item.by_pattern) return { checked: true, implied: true, note: "matches a chosen name pattern" };
+  if (S.touched.has(`${kind}:${item.id}`)) return { checked: false, implied: false, note: "" };
   if (item.tracks > 0 && item.after_sync >= item.tracks)
     return { checked: true, implied: true, note: why ? `On the player: ${why}` : "On the player" };
   if (item.after_sync > 0)
@@ -339,7 +420,7 @@ function renderLive() {
   renderLcd();
   renderFoot();
   const lock = busy();
-  $$("#page-music input, #page-summary input, #page-summary .chip button").forEach((el) => (el.disabled = lock));
+  $$("#page-music input, #page-summary input, .chip button, #patternForm button").forEach((el) => (el.disabled = lock));
 }
 
 function renderSource() {
@@ -510,8 +591,8 @@ function renderSummary() {
           : `<button class="linkish" data-rename>Rename ${esc(p.name)}</button>`
       }</p>`
     : `<p class="muted">Plug in ${esc(p.name)} to change what's on it.</p>`;
-  $("#page-summary").innerHTML = `
-    ${banners.join("")}
+  morph($("#page-summary"), `
+    <div>${banners.join("")}</div>
     <div class="summary">
       <div class="player${p.connected ? "" : " off"}" aria-hidden="true">
         <div class="screen"><b>Database</b>Files<br>Playlists<br>Recent Bookmarks<br>Settings<br>System</div>
@@ -523,7 +604,7 @@ function renderSummary() {
         ${p.connected ? `<div class="section"><h3>On this player</h3><div class="chosen" id="chips">${chipsHtml()}</div></div>` : ""}
         <div class="section"><h3>Options</h3>${cardOptions}</div>
       </div>
-    </div>`;
+    </div>`);
 }
 
 function nothingChosen(sel) {
@@ -558,31 +639,82 @@ function renderMusic() {
   const p = player();
   const page = $("#page-music");
   if (!p.connected) {
+    delete page.dataset.shown;
     page.innerHTML = `<p class="muted">Plug in ${esc(p.name)} to choose its music. The choices are kept on the player.</p>`;
     return;
   }
   const sel = selection() || {};
-  const st = pl_starred();
-  page.innerHTML = `
+  if (page.dataset.shown !== p.id) {
+    page.dataset.shown = p.id;
+    page.innerHTML = musicShell();
+  }
+  $("#starredText").textContent = pl_starred();
+  $("#starredSwitch").checked = !!sel.starred;
+  $$("[data-segment]", page).forEach((b) => b.setAttribute("aria-pressed", b.dataset.segment === S.segment));
+  $$("[data-pane]", page).forEach((el) => el.classList.toggle("current", el.dataset.pane === S.segment));
+  for (const [k] of KINDS) loadLib(k);
+  renderMusicRows();
+}
+
+function musicShell() {
+  return `
     <div class="starred">
       <span class="star" aria-hidden="true">★</span>
-      <div><strong>Starred</strong><p>${esc(st)}</p></div>
-      <label class="switch"><input type="checkbox" id="starredSwitch"${sel.starred ? " checked" : ""} aria-label="Sync starred"><span></span></label>
+      <div><strong>Starred</strong><p id="starredText"></p></div>
+      <label class="switch"><input type="checkbox" id="starredSwitch" aria-label="Sync starred"><span></span></label>
     </div>
     <div class="segments" role="group" aria-label="Show">
-      ${KINDS.map(([k, t]) => `<button data-segment="${k}" aria-pressed="${S.segment === k}">${t}</button>`).join("")}
+      ${KINDS.map(([k, t]) => `<button data-segment="${k}">${t}</button>`).join("")}
     </div>
     <div class="panes">
       ${KINDS.map(
-        ([k, t]) => `<section class="pane${S.segment === k ? " current" : ""}" data-pane="${k}" aria-label="${t}">
+        ([k, t]) => `<section class="pane" data-pane="${k}" aria-label="${t}">
           <header><h3>${t}</h3><span class="num" data-count="${k}"></span></header>
           <input class="search" type="search" placeholder="Search ${t.toLowerCase()}" data-search="${k}" value="${esc(S.libQuery[k] || "")}" aria-label="Search ${t.toLowerCase()}">
+          ${k === "playlists" ? patternHtml : ""}
           <div class="list" data-list="${k}"><p class="empty">Loading</p></div>
         </section>`,
       ).join("")}
     </div>`;
-  for (const [k] of KINDS) loadLib(k);
-  renderMusicRows();
+}
+
+const patternHtml = `<div class="patterns">
+    <form id="patternForm" autocomplete="off">
+      <input id="patternInput" placeholder="Name pattern, like Weekly-*" aria-label="Playlist name pattern" aria-describedby="patternHint" autocapitalize="off" spellcheck="false">
+      <button class="btn" type="submit">Add</button>
+    </form>
+    <p id="patternHint" aria-live="polite"></p>
+    <div class="chosen" id="patternChips"></div>
+  </div>`;
+
+function renderPatterns() {
+  if (!$("#patternForm")) return;
+  const patterns = selection()?.patterns || [];
+  morph(
+    $("#patternChips"),
+    patterns
+      .map((n) => `<span class="chip">${esc(n)}<button data-unchoose="${esc(`patterns:${n}`)}" aria-label="Remove the pattern ${esc(n)}">×</button></span>`)
+      .join(""),
+  );
+  const typed = $("#patternInput").value.trim();
+  const lists = Array.isArray(S.lib.playlists) ? S.lib.playlists : [];
+  let hint = "";
+  if (typed && lists.length) {
+    const hits = lists.map((l) => l.name).filter(globMatcher(typed));
+    const names = hits.slice(0, 3).join(", ") + (hits.length > 3 ? ` and ${hits.length - 3} more` : "");
+    hint = hits.length ? `Matches ${plural(hits.length, "playlist")}: ${names}` : "Matches no playlist yet. * stands for any text, and upper and lower case matter.";
+  }
+  $("#patternHint").textContent = hint;
+}
+
+function addPattern() {
+  const input = $("#patternInput");
+  const pattern = input.value.trim();
+  const sel = selection();
+  if (!pattern || !sel || busy()) return;
+  input.value = "";
+  if ((sel.patterns || []).includes(pattern)) return renderPatterns();
+  changeSelection("patterns", [...(sel.patterns || []), pattern]);
 }
 
 function pl_starred() {
@@ -592,24 +724,40 @@ function pl_starred() {
 }
 
 function libKey() {
-  return `${S.lastLiveKey}:${plan() ? "plan" : "none"}`;
+  return plan() ? S.planRun : `${S.detail?.run_id}:none`;
 }
 
 async function loadLib(kind) {
   const key = libKey();
   if (S.lib[kind] && S.libKey[kind] === key) return;
-  if (phase() === "planning" || phase() === "idle") return; // the plan reads the library; wait for it
+  // The plan reads the library, and lists from before a change would undo it on screen.
+  if (phase() === "planning" || phase() === "idle" || unsaved() || (plan() && !planCurrent())) return;
   S.libKey[kind] = key;
+  const pid = S.pid;
+  const base = `/api/players/${encodeURIComponent(pid)}/library`;
+  let items;
+  const tracks = {};
   try {
-    S.lib[kind] = await api(`/api/players/${encodeURIComponent(S.pid)}/library/${kind}`);
+    items = await api(`${base}/${kind}`);
+    if (kind === "albums")
+      for (const id of S.openAlbums) tracks[id] = await api(`${base}/albums/${encodeURIComponent(id)}`).catch(() => []);
   } catch (e) {
-    S.lib[kind] = { error: e.message };
+    items = { error: e.message };
   }
-  if (S.libKey[kind] === key) renderMusicRows(kind);
+  if (S.pid !== pid || S.libKey[kind] !== key) return;
+  if (unsaved() || phase() === "planning") {
+    S.libKey[kind] = null;
+    return;
+  }
+  S.lib[kind] = items;
+  if (kind === "albums") S.albumTracks = tracks;
+  for (const t of S.touched) if (t.startsWith(`${kind}:`) || (kind === "albums" && t.startsWith("tracks:"))) S.touched.delete(t);
+  renderMusicRows(kind);
 }
 
 function renderMusicRows(only) {
   if (S.page !== "music" || !player()?.connected) return;
+  if (!only || only === "playlists") renderPatterns();
   for (const [kind] of KINDS) {
     if (only && only !== kind) continue;
     const list = $(`[data-list="${kind}"]`);
@@ -625,7 +773,8 @@ function renderMusicRows(only) {
       continue;
     }
     const sel = selection() || {};
-    for (const it of items) refreshChosen(kind, it, sel);
+    const patterns = kind === "playlists" ? (sel.patterns || []).map(globMatcher) : [];
+    for (const it of items) refreshChosen(kind, it, sel, patterns);
     if (count) count.textContent = `${items.filter((i) => i.chosen).length} chosen`;
     const q = (S.libQuery[kind] || "").toLowerCase();
     const matches = q ? items.filter((i) => `${i.name} ${i.artist || ""}`.toLowerCase().includes(q)) : items;
@@ -634,20 +783,24 @@ function renderMusicRows(only) {
       list.innerHTML = `<p class="empty">${q ? "Nothing matches" : `No ${kind} on the server`}</p>`;
       continue;
     }
-    list.innerHTML =
+    morph(
+      list,
       matches.slice(0, shown).map((it) => rowHtml(kind, it)).join("") +
-      (matches.length > shown ? `<button class="more" data-more="${kind}">Show more (${matches.length - shown} left)</button>` : "");
+        (matches.length > shown ? `<button class="more" data-more="${kind}">Show more (${matches.length - shown} left)</button>` : ""),
+    );
   }
 }
 
-function refreshChosen(kind, it, sel) {
+function refreshChosen(kind, it, sel, patterns) {
   if (kind === "artists") it.chosen = (sel.artists || []).includes(it.id);
   else if (kind === "albums") {
     it.chosen = (sel.albums || []).includes(it.id);
     const tracks = S.albumTracks[it.id];
     if (tracks) it.chosen_tracks = tracks.filter((t) => (sel.tracks || []).includes(t.id)).length;
-  } else if (kind === "playlists") it.chosen = (sel.names || []).includes(it.name);
-  else if (kind === "genres") {
+  } else if (kind === "playlists") {
+    it.chosen = (sel.names || []).includes(it.name);
+    it.by_pattern = !it.chosen && patterns.some((matches) => matches(it.name));
+  } else if (kind === "genres") {
     const names = sel.genres || [];
     it.chosen = names.includes(it.name) || (it.chosen_as || []).some((g) => names.includes(g));
   }
@@ -661,7 +814,7 @@ function dot(it) {
 }
 
 function rowHtml(kind, it) {
-  const s = rowState(it);
+  const s = rowState(kind, it);
   let meta = "";
   let sub = s.note;
   if (kind === "playlists") meta = plural(it.tracks, "song");
@@ -692,7 +845,7 @@ function rowHtml(kind, it) {
     tracks
       .map((t) => {
         const chosen = (sel.tracks || []).includes(t.id);
-        const ts = rowState({ ...t, chosen });
+        const ts = rowState("tracks", { ...t, chosen });
         return `<label class="row track${ts.implied ? " implied" : ""}" title="${esc(ts.note)}">
         <input type="checkbox" data-track="${esc(t.id)}" data-album-of="${esc(it.id)}"${ts.checked ? " checked" : ""}${busy() ? " disabled" : ""}>
         <span class="name">${esc(t.title)}${ts.note && !chosen ? `<small>${esc(ts.note)}</small>` : ""}</span>
@@ -766,10 +919,10 @@ function renderChanges(el) {
   else if (S.drawerTab === "Plays to send" && !pl.scrobbles.logging)
     extra = `<p class="notes">No playback log on the player. Turn on Settings > Playback > Logging in Rockbox.</p>`;
   const more = tab.count > tab.rows.length ? `<div class="row"><span class="muted">…and ${tab.count - tab.rows.length} more</span><span></span></div>` : "";
-  el.innerHTML = `<div class="dtabs" role="tablist">${Object.entries(tabs)
+  morph(el, `<div class="dtabs" role="tablist">${Object.entries(tabs)
     .map(([k, v]) => `<button class="tab" role="tab" data-dtab="${esc(k)}" aria-selected="${k === S.drawerTab}">${esc(k)} <span class="count num">${v.count}</span></button>`)
     .join("")}</div>
-    <div class="dlist">${extra}${tab.rows.map(([a, b]) => `<div class="row"><span class="name">${esc(a)}</span><span class="size num">${esc(b)}</span></div>`).join("") || (extra ? "" : '<p class="muted" style="padding: 8px 18px">Nothing</p>')}${more}</div>`;
+    <div class="dlist">${extra}${tab.rows.map(([a, b]) => `<div class="row"><span class="name">${esc(a)}</span><span class="size num">${esc(b)}</span></div>`).join("") || (extra ? "" : '<p class="muted" style="padding: 8px 18px">Nothing</p>')}${more}</div>`);
 }
 
 // ---------------------------------------------------------------- capacity and actions
@@ -814,7 +967,7 @@ function renderFoot() {
   const running = RUNNING.includes(ph);
   syncBtn.textContent = running ? "Cancel sync" : "Sync";
   syncBtn.classList.toggle("primary", !running);
-  syncBtn.disabled = !p.connected || (!running && !(ph === "ready" && pl && pl.fits && !pl.nothing_to_do) && ph !== "done");
+  syncBtn.disabled = !p.connected || (!running && !(ph === "ready" && pl && planCurrent() && !unsaved() && pl.fits && !pl.nothing_to_do) && ph !== "done");
   if (ph === "done" || ph === "cancelled") {
     syncBtn.textContent = "Check again";
     syncBtn.disabled = !p.connected;
@@ -843,7 +996,7 @@ async function onSync() {
     if (!ok) return;
   }
   try {
-    const body = { remove_gone: S.removeGone || null, run_id: S.detail.run_id };
+    const body = { remove_gone: S.removeGone || null, run_id: S.planRun };
     await api(`/api/players/${encodeURIComponent(S.pid)}/sync`, { method: "POST", body });
   } catch (e) {
     toast(e.message);
@@ -1099,7 +1252,13 @@ function bindEvents() {
       await api(`/api/servers/${encodeURIComponent(act.dataset.activate)}/activate`, { method: "POST" }).catch((x) => toast(x.message));
       S.servers = await api("/api/servers");
       openServers();
-      return planAgain();
+      if (S.detail?.state) S.detail.state.plan = null;
+      S.planRun = null;
+      S.lib = {};
+      S.libKey = {};
+      S.albumTracks = {};
+      await planAgain();
+      return loadDetail();
     }
     const edit = t.closest("[data-edit-server]");
     if (edit) return openServers(edit.dataset.editServer);
@@ -1120,7 +1279,7 @@ function bindEvents() {
       const kind = t.dataset.kind;
       const item = (S.lib[kind] || []).find((x) => String(x.id) === t.dataset.id);
       if (!item) return;
-      const state = rowState(item);
+      const state = rowState(kind, item);
       if (state.implied && !t.checked) {
         t.checked = true;
         return toast(`${item.name} is on the player because ${state.note.replace(/^On the player: /, "") || "of another choice"}. Untick that instead.`);
@@ -1147,6 +1306,7 @@ function bindEvents() {
 
   document.addEventListener("input", (e) => {
     const t = e.target;
+    if (t.id === "patternInput") return renderPatterns();
     if (t.matches("[data-search]")) {
       S.libQuery[t.dataset.search] = t.value;
       S.libShown[t.dataset.search] = PAGE_SIZE;
@@ -1157,6 +1317,7 @@ function bindEvents() {
   document.addEventListener("submit", async (e) => {
     const form = e.target;
     e.preventDefault();
+    if (form.id === "patternForm") return addPattern();
     if (form.id === "signInForm") {
       const err = form.querySelector(".error");
       try {

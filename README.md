@@ -15,6 +15,8 @@ too.
   are copied as the original files into
   `/Music/<Album Artist>/<Album> (<Year>)/<NN> - <Title>.<ext>`, with a
   `cover.jpg` per album and `/Playlists/<name>.m3u8` for Rockbox.
+  A name pattern such as `Weekly-*` also brings playlists added later: `*` is
+  any text, `?` one character, and upper and lower case matter.
 - **Smaller files if you want them.** Turn on "Convert lossless files to MP3"
   for a player and FLAC and other lossless files arrive as MP3 at the bitrate
   you pick (128 to 320 kbps), with their tags. Navidrome does the converting.
