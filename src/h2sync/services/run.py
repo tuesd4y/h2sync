@@ -42,6 +42,7 @@ from h2sync.services.device import (
     move_file,
     prune_empty_dirs,
     read_ledger,
+    readable_name,
     safe_part,
     save_last_sync,
     save_manifest,
@@ -102,6 +103,7 @@ class Run:
         self.listeners: list = []
         self.plan_data: dict | None = None
         self.manifest: dict | None = None
+        self.device_fs: int | None = None  # the mounted card, to notice it going away
         self.library: list[dict] | None = None
         self.remove_orphans = bool(cfg.get("remove_gone"))  # also delete synced songs the server no longer has
         self.state: dict[str, Any] = {
@@ -143,11 +145,23 @@ class Run:
     def snapshot(self, include_plan: bool = True) -> dict:
         with self.lock:
             state = self.state if include_plan else {k: v for k, v in self.state.items() if k != "plan"}
-            return json.loads(json.dumps(state))
+            # File names from the card can hold bytes that aren't text.
+            return json.loads(json.dumps(state, ensure_ascii=False).encode("utf-8", "replace"))
 
     def check_cancel(self) -> None:
         if self.cancel_event.is_set():
             raise Cancelled()
+        self.check_device()
+
+    def check_device(self) -> None:
+        """Once a card is unmounted its folder is an empty one on this
+        computer's own disk, where a sync must not go on writing."""
+        try:
+            same = os.stat(self.device).st_dev == self.device_fs
+        except OSError:
+            same = False
+        if not same:
+            raise SyncError("The player was unplugged during the sync. Plug it in again to continue.")
 
     # ------------------------------------------------ planning
 
@@ -158,6 +172,7 @@ class Run:
         cfg, device = self.cfg, self.device
         if not device.is_dir():
             raise SyncError(f"{device} is not available. Is the card or player plugged in?")
+        self.device_fs = os.stat(device).st_dev
         rockbox = (device / ROCKBOX_DIR).is_dir()
 
         link = self.cached("link", lambda: link_info(device), "Checking the connection")
@@ -204,8 +219,15 @@ class Run:
         # keeps being a synced file under its new id.
         rekey: dict[str, str] = {}  # old song id -> new song id
         on_card = self.cached("on_card", lambda: scan_device_audio(device))
+        unreadable = 0
         for rel, size in on_card.items():
+            if not readable_name(rel):
+                unreadable += 1
+                unmatched_files.append(rel)
+                continue
             sid = by_manifest_path.get(fold(rel))
+            if sid is not None and not size:
+                continue  # emptied by an interrupted sync: copied again if it's still wanted
             if sid is None or sid not in by_id:
                 # A converted file is looked up by the original it was made from.
                 source = (manifest["songs"].get(sid) or {}).get("source") if sid else None
@@ -637,6 +659,7 @@ class Run:
             "deletions": len(deletions),
             "deletion_items": [{"label": d["label"], "size": d["size"]} for d in deletions[:500]],
             "covers": len(covers),
+            "unreadable_names": unreadable,
             "unmatched_files": len(unmatched_files),
             "unmatched_items": sorted(unmatched_files)[:500],
             "scrobbles": {
@@ -788,6 +811,7 @@ class Run:
         }
         started = time.monotonic()
         self.update(sync_started=True)
+        self.check_device()
         try:
             self._scrobbles(p, result)
             self._organize(p, manifest, result)
@@ -796,6 +820,7 @@ class Run:
         except Cancelled:
             result["cancelled"] = True
             self.log("Cancelled. Finished files are kept; the next sync continues from here.", "warn")
+        self.check_device()
         # Playlists are written even after a cancel, with the tracks that made it.
         self._playlists(p, manifest, result)
         if not result["cancelled"]:

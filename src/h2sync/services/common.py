@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -8,6 +9,7 @@ APP_NAME = "H2Sync"
 SETTINGS_REL = "settings/settings.json"
 DEVICE_SETTINGS_REL = ".h2sync/device.json"
 MANIFEST_REL = ".h2sync/manifest.json"
+MANIFEST_BACKUP_REL = ".h2sync/manifest.bak.json"
 LEDGER_REL = ".h2sync/scrobbled.tsv"
 ARCHIVE_REL = ".h2sync/archive"
 LAST_SYNC_REL = ".h2sync/last_sync.json"
@@ -82,8 +84,33 @@ def read_json(path: Path, default):
         raise SyncError(f"could not read {path}: {exc}") from exc
 
 
-def write_json(path: Path, data) -> None:
+def sync_dir(path: Path) -> None:
+    """Best effort: Windows and some filesystems can't flush a folder."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def write_json(path: Path, data, durable: bool = False, backup: Path | None = None) -> None:
+    """Replaces the file in one step. With durable, the data is on the disk
+    before the old file goes, so unplugging can't leave an empty one. With
+    backup, the old file is kept there."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8", newline="\n")
+    with tmp.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps(data, indent=1, ensure_ascii=False))
+        if durable:
+            fh.flush()
+            os.fsync(fh.fileno())
+    if backup and path.exists() and path.stat().st_size:
+        path.replace(backup)
     tmp.replace(path)
+    if durable:
+        sync_dir(path.parent)

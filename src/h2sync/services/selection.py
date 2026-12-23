@@ -35,7 +35,7 @@ def player_identity(device: Path, default_name: str) -> dict[str, str]:
 
 
 def save_device_settings(device: Path, data: dict) -> None:
-    write_json(device / DEVICE_SETTINGS_REL, data)
+    write_json(device / DEVICE_SETTINGS_REL, data, durable=True)
 
 
 SELECTION_KEYS = ("names", "patterns", "albums", "tracks", "artists", "genres")

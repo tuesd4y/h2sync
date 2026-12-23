@@ -16,6 +16,7 @@ from h2sync.services.common import (
     COMPANION_EXTS,
     LAST_SYNC_REL,
     LEDGER_REL,
+    MANIFEST_BACKUP_REL,
     MANIFEST_REL,
     NO_WINDOW,
     ROCKBOX_DIR,
@@ -23,6 +24,7 @@ from h2sync.services.common import (
     SPEEDTEST_BYTES,
     SPEEDTEST_REL,
     USB2_HIGH_SPEED_MBPS,
+    SyncError,
     read_json,
     write_json,
 )
@@ -85,6 +87,16 @@ def device_rel(log_path: str) -> str:
 def rel_of(path: Path | str, device: Path) -> str:
     rel = os.path.relpath(path, device)
     return "" if rel == "." else rel.replace(os.sep, "/")
+
+
+def readable_name(rel: str) -> bool:
+    """False for a name that isn't valid UTF-8, which a card mounted with
+    another character set gives for every accented letter."""
+    try:
+        rel.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def scan_device_audio(device: Path) -> dict[str, int]:
@@ -184,7 +196,15 @@ def rockbox_info(device: Path) -> dict[str, str]:
 
 def load_manifest(device: Path) -> dict:
     manifest: dict[str, Any] = {"version": 2, "songs": {}, "history": {}, "playlists": {}}
-    manifest.update(read_json(device / MANIFEST_REL, {}))
+    try:
+        saved = read_json(device / MANIFEST_REL, None)
+    except SyncError:
+        saved = read_json(device / MANIFEST_BACKUP_REL, None)
+        if saved is None:
+            raise
+    if saved is None:
+        saved = read_json(device / MANIFEST_BACKUP_REL, {})
+    manifest.update(saved)
     for entry in manifest["songs"].values():
         entry.setdefault("origin", "sync")  # v1 entries were all playlist downloads
     manifest["version"] = 2
@@ -192,7 +212,7 @@ def load_manifest(device: Path) -> dict:
 
 
 def save_manifest(device: Path, manifest: dict) -> None:
-    write_json(device / MANIFEST_REL, manifest)
+    write_json(device / MANIFEST_REL, manifest, durable=True, backup=device / MANIFEST_BACKUP_REL)
 
 
 def read_ledger(device: Path) -> set[str]:

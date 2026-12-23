@@ -52,6 +52,12 @@ def looks_like_player(path: Path) -> bool:
     return (path / ROCKBOX_DIR).is_dir() or (path / ".h2sync").is_dir()
 
 
+def is_mounted_player(path: Path) -> bool:
+    """For the folder the NAS mounts players in. A .h2sync folder alone isn't
+    enough: it can be left on the NAS's own disk when a player is pulled out."""
+    return os.path.ismount(path) or (path / ROCKBOX_DIR).is_dir()
+
+
 def review_reasons(plan: dict) -> list[str]:
     """Why a plan shouldn't run without someone looking at it first."""
     reasons = []
@@ -59,6 +65,8 @@ def review_reasons(plan: dict) -> list[str]:
         reasons.append("it doesn't fit on the card")
     if plan["big_removal"]:
         reasons.append(f"it would remove {plural(plan['deletions'], 'song')}")
+    if plan.get("unreadable_names"):
+        reasons.append(f"{plural(plan['unreadable_names'], 'file name')} on the card can't be read")
     if plan.get("inherited"):
         reasons.append(f"the choices were made for another server ({plan['inherited']})")
     if plan.get("missing_picks"):
@@ -152,7 +160,7 @@ class Players:
         paths = [p.expanduser() for p in self.extra_devices if p.expanduser().is_dir()]
         if self.devices_dir and self.devices_dir.is_dir():
             for p in sorted(self.devices_dir.iterdir()):
-                if p.is_dir() and not p.name.startswith(".") and (os.path.ismount(p) or looks_like_player(p)):
+                if p.is_dir() and not p.name.startswith(".") and is_mounted_player(p):
                     paths.append(p)
         if self.scan_volumes:
             # Only cards that are players already: H2Sync never writes to other disks.

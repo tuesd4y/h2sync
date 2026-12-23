@@ -9,6 +9,11 @@ def plan_notes(plan: dict) -> list[str]:
     """What changed on the server side since the device was last synced, in
     words for both the window and the terminal."""
     notes = []
+    if plan.get("unreadable_names"):
+        notes.append(
+            f"{plural(plan['unreadable_names'], 'file name')} on the card can't be read as text, and "
+            "songs with accents may be copied twice. Mount the card with the utf8 option before syncing."
+        )
     if plan["inherited"]:
         notes.append(
             f"Using the choices saved for {plan['inherited']}. They're saved for this server "
