@@ -11,7 +11,7 @@ from typing import Any
 from h2sync.services.convert import planned_size, target_format
 from h2sync.services.selection import selected
 from h2sync.services.songs import album_artist, album_artist_ids, label_key, song_genres, song_label
-from h2sync.services.spoken import BOOK, DEFAULT_EPISODES, PODCAST, kept_episodes, music_only, show_key
+from h2sync.services.spoken import BOOK, DEFAULT_EPISODES, PODCAST, kept_episodes, music_only, newest_first, show_key
 
 KINDS = ("playlists", "artists", "genres", "albums", "books", "shows")
 
@@ -130,6 +130,7 @@ def shows(songs: list[dict], ctx: Context) -> list[dict]:
     for s in songs:
         if s.get("section") == PODCAST:
             by_show[show_key(s)].append(s)
+    tracks = {ctx.repicked.get(t, t) for t in ctx.selection["tracks"]}
     out = []
     for group in by_show.values():
         ids = sorted({s.get("albumId") or s["id"] for s in group})
@@ -140,6 +141,7 @@ def shows(songs: list[dict], ctx: Context) -> list[dict]:
                 "name": group[0].get("album") or "Unknown podcast",
                 "chosen": bool(chosen_as),
                 "chosen_as": chosen_as,
+                "chosen_tracks": sum(1 for s in group if s["id"] in tracks),
                 **ctx.counts(group),
                 "bytes": ctx.counts(kept_episodes(group, ctx.episodes))["bytes"],
             }
@@ -170,9 +172,20 @@ def albums(songs: list[dict], ctx: Context) -> list[dict]:
 
 
 def album_tracks(songs: list[dict], album_id: str, ctx: Context) -> list[dict]:
-    tracks = {ctx.repicked.get(t, t) for t in ctx.selection["tracks"]}
     group = [s for s in songs if (s.get("albumId") or s["id"]) == album_id]
     group.sort(key=lambda s: (int(s.get("discNumber") or 1), int(s.get("track") or 0)))
+    return track_rows(group, ctx)
+
+
+def show_episodes(songs: list[dict], show_id: str, ctx: Context) -> list[dict]:
+    """Every episode of a podcast, newest first."""
+    podcasts = [s for s in songs if s.get("section") == PODCAST]
+    keys = {show_key(s) for s in podcasts if (s.get("albumId") or s["id"]) == show_id}
+    return track_rows(newest_first([s for s in podcasts if show_key(s) in keys]), ctx)
+
+
+def track_rows(group: list[dict], ctx: Context) -> list[dict]:
+    tracks = {ctx.repicked.get(t, t) for t in ctx.selection["tracks"]}
     return [
         {
             "id": s["id"],

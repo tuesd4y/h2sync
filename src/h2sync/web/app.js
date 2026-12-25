@@ -25,13 +25,14 @@ const KINDS = [
 // The pages that choose what goes on the player, and their lists.
 const LISTS = { music: ["playlists", "artists", "genres", "albums"], books: ["books"], shows: ["shows"] };
 const PAGES = ["summary", ...Object.keys(LISTS), "changes"];
+const HAS_TRACKS = ["albums", "shows"]; // rows that open to choose single songs or episodes
 const pageKinds = () => KINDS.filter(([k]) => LISTS[S.page]?.includes(k));
 const REASONS = {
   "whole album chosen": "its album is chosen",
   "artist chosen": "its artist is chosen",
   starred: "starred",
   "genre chosen": "its genre is chosen",
-  "tracks chosen": "songs chosen",
+  "tracks chosen": "picked one by one",
   "audiobook chosen": "the book is chosen",
   "podcast chosen": "the podcast is chosen",
   playlists: "in a chosen playlist",
@@ -653,7 +654,7 @@ function chipsHtml() {
   for (const a of sel.albums || []) chips.push([labels[a] || a, "album", `albums:${a}`]);
   for (const b of sel.books || []) chips.push([labels[b] || b, "audiobook", `books:${b}`]);
   for (const s of sel.shows || []) chips.push([showName(labels[s]) || S.lib.shows?.find?.((x) => x.id === s)?.name || s, "podcast", `shows:${s}`]);
-  for (const t of sel.tracks || []) chips.push([labels[t] || t, "song", `tracks:${t}`]);
+  for (const t of sel.tracks || []) chips.push([labels[t] || t, "track", `tracks:${t}`]);
   if (!chips.length) return '<span class="muted">Nothing yet. Choose music on the Music page.</span>';
   return chips
     .map(
@@ -778,8 +779,8 @@ async function loadLib(kind) {
   const tracks = {};
   try {
     items = await api(`${base}/${kind}`);
-    if (kind === "albums")
-      for (const id of S.openAlbums) tracks[id] = await api(`${base}/albums/${encodeURIComponent(id)}`).catch(() => []);
+    if (HAS_TRACKS.includes(kind))
+      for (const { id } of items.filter((x) => S.openAlbums.has(x.id))) tracks[id] = await api(`${base}/${kind}/${encodeURIComponent(id)}`).catch(() => []);
   } catch (e) {
     items = { error: e.message };
   }
@@ -789,8 +790,11 @@ async function loadLib(kind) {
     return;
   }
   S.lib[kind] = items;
-  if (kind === "albums") S.albumTracks = tracks;
-  for (const t of S.touched) if (t.startsWith(`${kind}:`) || (kind === "albums" && t.startsWith("tracks:"))) S.touched.delete(t);
+  if (HAS_TRACKS.includes(kind) && !items.error) {
+    for (const it of items) delete S.albumTracks[it.id];
+    Object.assign(S.albumTracks, tracks);
+  }
+  for (const t of S.touched) if (t.startsWith(`${kind}:`) || (HAS_TRACKS.includes(kind) && t.startsWith("tracks:"))) S.touched.delete(t);
   renderMusicRows(kind);
 }
 
@@ -841,6 +845,8 @@ function refreshChosen(kind, it, sel, patterns) {
   } else if (kind === "shows") {
     const ids = sel.shows || [];
     it.chosen = ids.includes(it.id) || (it.chosen_as || []).some((i) => ids.includes(i));
+    const episodes = S.albumTracks[it.id];
+    if (episodes) it.chosen_tracks = episodes.filter((t) => (sel.tracks || []).includes(t.id)).length;
   } else if (kind === "playlists") {
     it.chosen = (sel.names || []).includes(it.name);
     it.by_pattern = !it.chosen && patterns.some((matches) => matches(it.name));
@@ -875,8 +881,8 @@ function rowHtml(kind, it) {
   }
   const size = it.bytes != null ? fmtBytes(it.bytes) : "";
   const end =
-    kind === "albums"
-      ? `<button class="disc" data-album="${esc(it.id)}" aria-expanded="${S.openAlbums.has(it.id)}" aria-label="Show songs">▸</button>`
+    HAS_TRACKS.includes(kind)
+      ? `<button class="disc" data-album="${esc(it.id)}" data-album-kind="${kind}" aria-expanded="${S.openAlbums.has(it.id)}" aria-label="Show ${kind === "shows" ? "episodes" : "songs"}">▸</button>`
       : dot(it);
   const row = `<label class="row${s.implied ? " implied" : ""}" title="${esc(s.note)}">
       <input type="checkbox" data-kind="${kind}" data-id="${esc(it.id)}"${s.checked ? " checked" : ""}${busy() ? " disabled" : ""}>
@@ -885,9 +891,9 @@ function rowHtml(kind, it) {
       <span class="size num">${esc(size)}</span>
       ${end}
     </label>`;
-  if (kind !== "albums" || !S.openAlbums.has(it.id)) return row;
+  if (!HAS_TRACKS.includes(kind) || !S.openAlbums.has(it.id)) return row;
   const tracks = S.albumTracks[it.id];
-  if (!tracks) return row + '<p class="empty">Loading songs</p>';
+  if (!tracks) return row + '<p class="empty">Loading</p>';
   const sel = selection() || {};
   return (
     row +
@@ -898,27 +904,27 @@ function rowHtml(kind, it) {
         return `<label class="row track${ts.implied ? " implied" : ""}" title="${esc(ts.note)}">
         <input type="checkbox" data-track="${esc(t.id)}" data-album-of="${esc(it.id)}"${ts.checked ? " checked" : ""}${busy() ? " disabled" : ""}>
         <span class="name">${esc(t.title)}${ts.note && !chosen ? `<small>${esc(ts.note)}</small>` : ""}</span>
-        <span class="meta num">${t.track ?? ""}</span><span class="size num">${fmtBytes(t.bytes)}</span>${dot(t)}</label>`;
+        <span class="meta num">${kind === "shows" ? fmtDuration(t.duration) : t.track ?? ""}</span><span class="size num">${fmtBytes(t.bytes)}</span>${dot(t)}</label>`;
       })
       .join("")
   );
 }
 
-async function openAlbum(id) {
+async function openAlbum(kind, id) {
   if (S.openAlbums.has(id)) {
     S.openAlbums.delete(id);
-    return renderMusicRows("albums");
+    return renderMusicRows(kind);
   }
   S.openAlbums.add(id);
-  renderMusicRows("albums");
+  renderMusicRows(kind);
   if (!S.albumTracks[id]) {
     try {
-      S.albumTracks[id] = await api(`/api/players/${encodeURIComponent(S.pid)}/library/albums/${encodeURIComponent(id)}`);
+      S.albumTracks[id] = await api(`/api/players/${encodeURIComponent(S.pid)}/library/${kind}/${encodeURIComponent(id)}`);
     } catch (e) {
       S.openAlbums.delete(id);
       toast(e.message);
     }
-    renderMusicRows("albums");
+    renderMusicRows(kind);
   }
 }
 
@@ -1261,7 +1267,7 @@ function bindEvents() {
     const disc = t.closest("[data-album]");
     if (disc) {
       e.preventDefault();
-      return openAlbum(disc.dataset.album);
+      return openAlbum(disc.dataset.albumKind, disc.dataset.album);
     }
     const more = t.closest("[data-more]");
     if (more) {
@@ -1337,8 +1343,13 @@ function bindEvents() {
     }
     if (t.matches("[data-track]")) {
       const track = (S.albumTracks[t.dataset.albumOf] || []).find((x) => x.id === t.dataset.track);
-      if (track) toggleTrack(track, t.checked);
-      return;
+      if (!track) return;
+      const state = rowState("tracks", { ...track, chosen: (selection().tracks || []).includes(track.id) });
+      if (state.implied && !t.checked) {
+        t.checked = true;
+        return toast(`${track.title} is on the player because ${state.note.replace(/^On the player(: )?/, "") || "of another choice"}. Untick that instead.`);
+      }
+      return toggleTrack(track, t.checked);
     }
     if (t.id === "starredSwitch") return changeSelection("starred", t.checked);
     if (t.id === "removeGone") {

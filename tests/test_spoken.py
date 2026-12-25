@@ -129,6 +129,28 @@ def test_a_podcast_keeps_its_newest_episodes(device: Path) -> None:
     assert len(files(device, folder)) == 10
 
 
+def test_picked_episodes_stay(device: Path) -> None:
+    save_selection(device, SERVER, shows=["al-show"], tracks=["e95"])
+    sync(device, everything())
+    folder = "Podcasts/Climbing Talk"
+    assert files(device, folder) == [f"{folder}/E{n}_ Talk.mp3" for n in (100, 101, 102, 95, 98, 99)]
+    save_selection(device, SERVER, shows=[])
+    sync(device, everything())
+    assert files(device, folder) == [f"{folder}/E95_ Talk.mp3"]
+
+
+def test_episode_list(device: Path) -> None:
+    save_selection(device, SERVER, tracks=["e95"])
+    ctx = lists.Context(playlist_selection(load_device_settings(device), SERVER), None)
+    songs = [*everything(), episode(103, album="al-show-2027")]
+    rows = lists.show_episodes(songs, "al-show", ctx)
+    assert [r["id"] for r in rows] == [f"e{n}" for n in range(103, 94, -1)]
+    assert [r["id"] for r in rows if r["chosen"]] == ["e95"]
+    [show] = lists.shows(songs, ctx)
+    assert show["chosen_tracks"] == 1 and not show["chosen"]
+    assert lists.show_episodes(songs, "al-ok", ctx) == []
+
+
 def test_newest_episode_order() -> None:
     def ids(*eps: tuple[str, str]) -> list[str]:
         return [s["title"] for s in newest_first([{"title": t, "created": c} for t, c in eps])]

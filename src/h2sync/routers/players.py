@@ -182,6 +182,16 @@ def library_list(pid: str, kind: str, state: StateDep) -> list[dict]:
     return lists[kind](songs, ctx)
 
 
+@router.get("/{pid}/library/shows/{show_id}")
+def show_episodes(pid: str, show_id: str, state: StateDep) -> list[dict]:
+    player = find(state, pid)
+    ctx = context(state, player)
+    episodes = library.show_episodes(songs_for(state, player), show_id, ctx)
+    if not episodes:
+        raise HTTPException(status_code=404, detail="No such podcast")
+    return episodes
+
+
 @router.get("/{pid}/library/albums/{album_id}")
 def album_tracks(pid: str, album_id: str, state: StateDep) -> list[dict]:
     player = find(state, pid)
